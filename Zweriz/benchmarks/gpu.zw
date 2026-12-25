@@ -1,0 +1,24 @@
+# One kernel for the entire element-wise expression.
+fn transform(a: array,b: array,k: f64) {
+    GPU {
+        result = (a-b)*k + a/2
+    }
+    return result
+}
+
+print(gpu.name())
+n=65537
+a=zeros(n)
+b=zeros(n)
+for i=0 to n {
+    a[i]=i%257
+    b[i]=i%71
+}
+out=transform(a,b,2)
+errors=0
+for i=0 to n {
+    expected=(a[i]-b[i])*2+a[i]/2
+    if out[i]!=expected { errors+=1 }
+}
+print(f"Checked {n} elements")
+print(f"Mismatches {errors}")

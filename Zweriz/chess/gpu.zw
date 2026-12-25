@@ -1,0 +1,21 @@
+import chess
+import gpu_search
+
+# Play a one-ply GPU game using the same move ordering as the CPU engine.
+board=new_board()
+plies=0
+playing=1
+while plies<200 and playing {
+    scratch {
+        moves=legal_moves(board)
+        best=gpu_search(board,moves)
+        if len(best)==0 { playing=0 }
+        else {
+            print("move: " + best[0] + " " + best[1] + " " + best[2] + " " + best[3])
+            board=make_move(board,best[0],best[1],best[2],best[3])
+            plies+=1
+        }
+    }
+}
+print(plies)
+print(gpu.dispatches())

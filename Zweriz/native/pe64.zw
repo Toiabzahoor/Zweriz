@@ -1,0 +1,167 @@
+# PE32+ console image. File offsets 512 and 1536 map to RVAs 4096 and 8192.
+fn pad(end) {
+    if pc() > end { fail(get(1)) }
+    while pc() < end { byte(0) }
+}
+fn ascii(s) {
+    i = 0
+    while at(s, i) { byte(at(s, i)) i = i + 1 }
+    byte(0)
+}
+fn import_name(i, s) {
+    addr = pc() + 3584
+    patch(560 + i * 8, addr)
+    patch(744 + i * 8, addr)
+    op("0000")
+    ascii(s)
+    if pc() % 2 { byte(0) }
+}
+fn image_header() {
+    op("4d5a")
+    pad(60)
+    dword(128)
+    ascii("ZW64PE1!")
+    pad(128)
+    # AMD64, three sections, reproducible timestamp
+    op("5045000064860300000000000000000000000000f0002200")
+    op("0b020000")
+    dword(0)
+    dword(1024)
+    dword(8388608)
+    dword(8192)
+    dword(8192)
+    op("0000004001000000")
+    dword(4096)
+    dword(512)
+    op("06000000000000000600000000000000")
+    dword(9437184)
+    dword(512)
+    op("0000000003006081")
+    op("0000800000000000001000000000000000001000000000000010000000000000")
+    dword(0)
+    dword(16)
+    pad(272)
+    dword(4096)
+    dword(40)
+    pad(304)
+    dword(4992)
+    dword(12)
+    pad(360)
+    dword(4328)
+    dword(176)
+    pad(392)
+    op("2e6964617461000000040000001000000004000000020000000000000000000000000000400000c0")
+    op("2e7465787400000000e00f0000200000000000000006000000000000000000000000000020000060")
+    op("2e6273730000000000008000000010000000000000000000000000000000000000000000800000c0")
+    # The import address table lives at RVA 4328.
+    pad(512)
+    dword(4144)
+    dword(0)
+    dword(0)
+    dword(4512)
+    dword(4328)
+    pad(928)
+    ascii("KERNEL32.dll")
+    pad(944)
+    import_name(0, "GetStdHandle")
+    import_name(1, "ReadFile")
+    import_name(2, "WriteFile")
+    import_name(3, "ExitProcess")
+    import_name(4, "GetCommandLineW")
+    import_name(5, "CreateFileW")
+    import_name(6, "CloseHandle")
+    import_name(7, "GetTempPathW")
+    import_name(8, "GetTempFileNameW")
+    import_name(9, "CreateProcessW")
+    import_name(10, "WaitForSingleObject")
+    import_name(11, "GetExitCodeProcess")
+    import_name(12, "DeleteFileW")
+    import_name(13, "QueryPerformanceCounter")
+    import_name(14, "QueryPerformanceFrequency")
+    import_name(15, "Sleep")
+    import_name(16, "CreateThread")
+    import_name(17, "SetFilePointer")
+    import_name(18, "SetEndOfFile")
+    import_name(19, "LoadLibraryExA")
+    import_name(20, "GetProcAddress")
+    import_name(21, "FreeLibrary")
+    # DIR64 relocation for the image-base pointer at RVA 5008.
+    pad(1408)
+    dword(4096)
+    dword(12)
+    dword(41872)
+    pad(1424)
+    op("0000004001000000")
+    pad(1536)
+    # R15 is the relocated image base. R14 addresses the word arena.
+    op("4c8b3d")
+    dword(5008 - 8199)
+    op("4d8db7000010004883ec28e8")
+    set(16, hole())
+    op("31c9")
+    external(3)
+    op("cc")
+    set(17, pc())
+    write_byte()
+    set(18, pc())
+    read_byte()
+    set(19, pc())
+    op("4883e4f04883ec20b901000000")
+    external(3)
+    op("cc")
+    set(20, pc())
+    api_bridge()
+}
+fn external(id) {
+    op("ff15")
+    dword(4328 + id * 8 - 6656 - pc() - 4)
+}
+fn windows_call(target) {
+    byte(232)
+    dword(target - pc() - 4)
+}
+# Align and reserve Windows shadow space regardless of expression stack depth.
+fn io_frame() { op("554889e54883e4f04883ec40") }
+fn write_byte() {
+    io_frame()
+    op("88442430b9f5ffffff")
+    external(0)
+    op("4889c1488d54243041b8010000004c8d4c243848c744242000000000")
+    external(2)
+    op("0fb6442430c9c3")
+}
+fn read_byte() {
+    io_frame()
+    op("b9f6ffffff")
+    external(0)
+    op("4889c1488d54243041b8010000004c8d4c243848c744242000000000")
+    external(1)
+    op("85c0740e837c24380074070fb6442430c9c3b8ffffffffc9c3")
+}
+# Windows parameters are in cells 100..109. Cell 99 is a pointer mask.
+# Convert marked arena indices to pointers, then load RCX, RDX, R8 and R9.
+fn api_bridge() {
+    op("554889e54883e4f04883ec604189c2")
+    op("458b9e")
+    dword(396)
+    i = 0
+    while i < 10 {
+        op("418b86")
+        dword(400 + 4 * i)
+        op("410fbae3")
+        byte(i)
+        op("7304498d0486")
+        op("48894424")
+        byte(8 * i)
+        i = i + 1
+    }
+    op("488b0c24488b5424084c8b4424104c8b4c2418")
+    op("43ff94d7")
+    dword(4328)
+    op("c9c3")
+}
+fn windows_finish() {
+    pad(((pc() + 511) / 512) * 512)
+    patch(156, pc() - 1536)
+    patch(448, pc() - 1536)
+}

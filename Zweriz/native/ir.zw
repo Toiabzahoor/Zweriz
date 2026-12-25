@@ -1,0 +1,277 @@
+# Typed expression IR. One arena per expression, in dependency order.
+# Each record stores opcode, result type, source offset, two operands and
+# an auxiliary value. Operand references are arena addresses, zero is a
+# parse miss. No code is emitted until the complete tree is available.
+# 1 constant, 2 decimal, 3 local, 4 negation, 5 not, 6 binary,
+# 7 short-circuit and, 8 short-circuit or, 9 argument, 10 direct call,
+# 11 branch on false, 12 checked vector or matrix load.
+fn ir_node(code,kind,pos,a,b,extra) {
+    p=get(763)
+    if p>=1774000 { return 0 }
+    set(p,code) set(p+1,kind) set(p+2,pos)
+    set(p+3,a) set(p+4,b) set(p+5,extra)
+    set(763,p+6)
+    return p
+}
+fn type_name(kind) {
+    if kind==0 { emit("f64") }
+    if kind==1 { emit("str") }
+    if kind==2 { emit("bool") }
+    if kind==3 { emit("array") }
+    if kind==4 { emit("object") }
+    if kind==5 { emit("matrix") }
+    if kind==6 { emit("buffer") }
+    if kind==7 { emit("unknown") }
+    if kind==8 { emit("ptr") }
+    if kind==9 { emit("strings") }
+}
+fn require_kind(pos,want,actual) {
+    if want==7 or actual==7 or want==actual { return 0 }
+    location(pos)
+    emit("Expected ") type_name(want) emit(", received ") type_name(actual) put(10)
+    fail(pos)
+}
+fn check_argument(proc,count,pos,actual) {
+    if not proc or count>=64 or count>=get(proc+2) { return 0 }
+    if get(proc)<get(746) { return 0 }
+    want=get(1620000+64*((proc-205000)/3)+count)
+    if want==0 and actual==2 { return 0 }
+    require_kind(pos,want,actual)
+}
+fn ir_call(pos) {
+    proc=find_proc(pos)
+    if proc and get(1740000+(proc-205000)/3) { return 0 }
+    first=0
+    last=0
+    count=0
+    if not matches(")") {
+        while 1 {
+            start=get(1)
+            x=ir_parse(1)
+            if not x { return 0 }
+            arg=ir_node(9,get(x+1),start,x,0,0)
+            if not arg { return 0 }
+            if not first { first=arg } else { set(last+4,arg) }
+            last=arg
+            count=count+1
+            if not take(",") { break }
+        }
+    }
+    if not take(")") { return 0 }
+    end=get(1)
+    seek(pos)
+    kind=-1
+    if proc { kind=get(1370000+proc-205000) }
+    if matches("sum") or matches("len") or matches("sqrt") or matches("abs") or matches("columns") { kind=0 }
+    if matches("ones") or matches("zeros") {
+        if count==1 { kind=3 }
+        if count==2 { kind=5 }
+    }
+    seek(end)
+    if kind<0 { return 0 }
+    return ir_node(10,kind,pos,first,count,proc)
+}
+fn ir_atom(minimum) {
+    pos=get(1)
+    if take("(") {
+        x=ir_parse(1)
+        if not x or not take(")") { return 0 }
+        return x
+    }
+    if matches("-") or matches("not") {
+        neg=take("-")
+        if not neg { scan() }
+        x=ir_atom(7)
+        if not x or matches("[") or get(x+1)!=0 and get(x+1)!=2 { return 0 }
+        if neg { return ir_node(4,get(x+1),pos,x,0,0) }
+        return ir_node(5,2,pos,x,0,0)
+    }
+    if matches("true") or matches("false") {
+        v=matches("true")
+        scan()
+        return ir_node(1,2,pos,v,0,0)
+    }
+    if get(2)==2 {
+        if not get(64) and not get(772) {
+            n=folded(minimum)
+            if n>=0 { return ir_node(1,0,pos,n,0,0) }
+            seek(pos)
+        }
+        scan()
+        if take(".") {
+            if get(2)!=2 { return 0 }
+            scan()
+        }
+        return ir_node(2,0,pos,0,0,0)
+    }
+    if get(2)!=1 or matches("self") { return 0 }
+    id=local_id(pos)
+    scan()
+    if id<0 {
+        if not take("(") { return 0 }
+        return ir_call(pos)
+    }
+    if matches("(") { return 0 }
+    kind=get(201000+id)
+    if not kind and id<get(7) and get(1350000+get(49)*400+id)==7 { kind=7 }
+    return ir_node(3,kind,pos,id,0,0)
+}
+fn ir_parse(minimum) {
+    left=ir_atom(minimum)
+    if not left { return 0 }
+    while take("[") {
+        pos=get(1)
+        index=ir_parse(1)
+        if not index { return 0 }
+        col=0
+        if take(",") {
+            col=ir_parse(1)
+            if not col { return 0 }
+        }
+        if not take("]") { return 0 }
+        left=ir_node(12,get(left+1)==9,pos,left,index,col)
+        if not left { return 0 }
+    }
+    while rank()>=minimum {
+        level=rank()
+        pos=get(1)
+        token=get(2)
+        wide=get(0)-pos==2
+        scan()
+        right=ir_parse(level+1)
+        if not right { return 0 }
+        if level<=2 { left=ir_node(9-level,2,pos,left,right,0) }
+        else {
+            kind=0
+            if level<=4 { kind=2 }
+            if get(left+1)==5 { kind=5 }
+            if token==43 and (get(left+1)==1 or get(right+1)==1) { kind=1 }
+            left=ir_node(6,kind,pos,left,right,token+256*wide)
+        }
+        if not left { return 0 }
+    }
+    if matches("[") or matches(".") or phrase("is") { return 0 }
+    return left
+}
+fn ir_dump(root) {
+    p=1750000
+    while p<=root {
+        code=get(p)
+        emit("%") number((p-1750000)/6)
+        put(32) type_name(get(p+1)) put(32)
+        if code==1 { emit("const ") number(get(p+3)) }
+        if code==2 { emit("decimal") }
+        if code==3 { emit("local ") number(get(p+3)) }
+        if code==4 { emit("neg") }
+        if code==5 { emit("not") }
+        if code==6 {
+            emit("binary ") put(get(p+5)%256)
+            if get(p+5)>=256 { put(61) }
+        }
+        if code==7 { emit("and_then") }
+        if code==8 { emit("or_else") }
+        if code==9 { emit("arg") }
+        if code==11 { emit("branch_false") }
+        if code==12 { emit("checked_load") }
+        if code==10 {
+            emit("call ")
+            name=get(p+2)
+            while letter(get(name)) or digit(get(name)) { put(get(name)) name=name+1 }
+            arg=get(p+3)
+            while arg { emit(" %") number((arg-1750000)/6) arg=get(arg+4) }
+        }
+        if code>=4 and code!=10 { emit(" %") number((get(p+3)-1750000)/6) }
+        if code>=6 and code<=8 or code==12 { emit(" %") number((get(p+4)-1750000)/6) }
+        if code==12 and get(p+5) { emit(" %") number((get(p+5)-1750000)/6) }
+        put(10)
+        p=p+6
+    }
+}
+fn ir_emit(p) {
+    code=get(p)
+    a=get(p+3)
+    b=get(p+4)
+    extra=get(p+5)
+    if code==1 { fconst(a) }
+    if code==2 { seek(get(p+2)) decimal() }
+    if code==3 { load_local(a) }
+    if code==4 { ir_emit(a) op("480fbaf83f") }
+    if code==5 { ir_emit(a) testvalue() op("0f94c00fb6c0") real() }
+    if code==6 {
+        ir_emit(a)
+        token=extra%256
+        # Fold a right-hand local load into an SSE memory operand.
+        if not get(64) and not get(775) and get(b)==3 and get(b+1)==0 and get(a+1)==0 and operation(token) {
+            xval()
+            op("f20f") byte(operation(token)) byte(133) dword(displacement(get(b+3)))
+            rval()
+        } else {
+            byte(80)
+            ir_emit(b)
+            combine(token,extra/256,get(a+1))
+        }
+    }
+    if code==7 or code==8 {
+        ir_emit(a)
+        logical() testvalue()
+        skip=branch(132+(code==8))
+        ir_emit(b)
+        logical()
+        here(skip)
+    }
+    if code==10 {
+        i=0
+        while a {
+            check_argument(extra,i,get(a+2),get(a+1))
+            ir_emit(get(a+3))
+            byte(80)
+            i=i+1
+            a=get(a+4)
+        }
+        set(28,0)
+        builtin(get(p+2),b)
+    }
+    if code==11 {
+        ir_emit(a)
+        testvalue()
+        # The unconditional jump doubles as the break target for while.
+        op("7505")
+        return jump()
+    }
+    if code==12 {
+        ir_emit(a)
+        byte(80)
+        ir_emit(b)
+        if extra {
+            integer_index()
+            byte(80)
+            ir_emit(extra)
+        }
+        checked_offset(extra)
+        op("498b0486")
+    }
+    set(28,get(p+1))
+    if get(28)==7 { set(28,0) }
+    return 1
+}
+fn lower_expression(minimum,conditional) {
+    if get(737) { return 0 }
+    pos=get(1)
+    set(763,1750000)
+    root=ir_parse(minimum)
+    if conditional and root { root=ir_node(11,2,pos,root,0,0) }
+    if not root { seek(pos) return 0 }
+    resume=get(1)
+    if get(764) and pos>=get(746) { location(pos) ir_dump(root) }
+    result=ir_emit(root)
+    seek(resume)
+    return result
+}
+fn branch_false() {
+    p=lower_expression(1,1)
+    if p { return p }
+    expression(1)
+    testvalue()
+    op("7505")
+    return jump()
+}

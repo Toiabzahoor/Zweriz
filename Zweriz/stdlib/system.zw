@@ -1,0 +1,76 @@
+extern "kernel32.dll" zw_GetFileSizeEx(ptr,ptr) -> i32
+extern "kernel32.dll" zw_CreateFileMappingW(ptr,ptr,u32,u32,u32,ptr) -> ptr
+extern "kernel32.dll" zw_MapViewOfFile(ptr,u32,u32,u32,isize) -> ptr
+extern "kernel32.dll" zw_UnmapViewOfFile(ptr) -> i32
+extern "kernel32.dll" zw_LoadLibraryExW(ptr,ptr,u32) -> ptr
+extern "kernel32.dll" zw_GetProcAddress(ptr,ptr) -> ptr
+extern "ucrtbase.dll" zw__wpopen(ptr,ptr) -> ptr
+extern "ucrtbase.dll" zw__pclose(ptr) -> i32
+extern "ucrtbase.dll" zw_fread(ptr,isize,isize,ptr) -> isize
+extern "ucrtbase.dll" zw_ferror(ptr) -> i32
+extern "ucrtbase.dll" zw_modf(f64,ptr) -> f64
+
+fn mmap_load_f64(path: str) {
+    null=ffi.ptr(0)
+    mem.store32(zwStatus(),0,1)
+    h=zw_CreateFileW(ffi.ptr(zwWide(path)),2147483647+1,1,null,3,128,null)
+    if ffi.number(h)==-1 { return zeros(0) }
+    size=mem.alloc(8)
+    out=zeros(0)
+    if zw_GetFileSizeEx(h,ffi.ptr(size)) and mem.load32(size,4)==0 {
+        n=mem.load32(size,0)
+        if n<8 { mem.store32(zwStatus(),0,0) }
+        if n>=8 and n<=4000000 {
+            mapping=zw_CreateFileMappingW(h,null,2,0,0,null)
+            if ffi.number(mapping) {
+                view=zw_MapViewOfFile(mapping,4,0,0,n)
+                if ffi.number(view) {
+                    out=zeros((n-n%8)/8)
+                    zwCopyView(out,view)
+                    zw_UnmapViewOfFile(view)
+                    mem.store32(zwStatus(),0,0)
+                }
+                zw_CloseHandle(mapping)
+            }
+        }
+    }
+    zw_CloseHandle(h)
+    return out
+}
+
+# Use only trusted shell commands. Drain output before closing the pipe.
+fn os_cmd(command: str) -> str {
+    pipe=zw__wpopen(ffi.ptr(zwWide(command)),ffi.ptr(zwWide("rb")))
+    if not ffi.number(pipe) { return zwBad() }
+    data=mem.alloc(4096)
+    n=zw_fread(ffi.ptr(data),1,4096,pipe)
+    if n==4096 {
+        while zw_fread(ffi.ptr(data),1,4096,pipe)>0 {}
+    }
+    failed=zw_ferror(pipe)
+    code=zw__pclose(pipe)
+    if failed or code or n==4096 { return zwBad() }
+    for i=0 to n { if mem.load8(data,i)==0 { return zwBad() } }
+    mem.store32(zwStatus(),0,0)
+    return ffi.string(data)
+}
+
+# Bind trusted DLLs once and keep handles until process exit.
+fn zwLibraries() -> buffer { return mem.static(1032) }
+fn ffi_load(path: str) {
+    lib=zwLibraries()
+    id=mem.load32(lib,0)+1
+    if id>128 { return 0 }
+    handle=zw_LoadLibraryExW(ffi.ptr(zwWide(path)),ffi.ptr(0),2560)
+    if not ffi.number(handle) { return 0 }
+    mem.storePtr(lib,id*8,handle)
+    mem.store32(lib,0,id)
+    return id
+}
+fn ffi_call(id: f64,name: str,a: f64,b: f64,c: f64,d: f64) {
+    lib=zwLibraries()
+    if not (id>=1 and id<=mem.load32(lib,0)) or zw_modf(id,ffi.ptr(mem.static(8)))!=0 { invalid_array() }
+    address=zw_GetProcAddress(mem.loadPtr(lib,id*8),ffi.ptr(ffi.utf8(name)))
+    if not ffi.number(address) { invalid_array() }
+    return zwInvokeDouble(address,a,b,c,d)
+}

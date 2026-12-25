@@ -1,0 +1,398 @@
+# Scalar native values occupy 8 bytes. Numbers are IEEE doubles in RAX.
+# String literals use image-relative offsets. Arena handles index R14.
+fn jump() { byte(233) return hole() }
+fn branch(code) { byte(15) byte(code) return hole() }
+fn here(p) { link(p,pc()) }
+fn rval() { op("66480f7ec0") }
+fn xval() { op("66480f6ec0") }
+fn real() { op("f20f2ac0") rval() }
+fn iconst(x) { byte(184) dword(x) }
+fn fconst(n) { iconst(n) real() }
+fn print_value() {
+    # ECX is the destination buffer, zero for console output.
+    op("4885c0")
+    zero=branch(132)
+    op("4889c248c1ea20")
+    numeric=branch(133)
+    op("5051")
+    invoke(get(41),2)
+    byte(195)
+    here(zero)
+    here(numeric)
+    op("4889c248c1ea3f52480fbaf03f")
+    xval()
+    op("f20f2cd0f20f2acaf20f5cc152")
+    iconst(1000000000)
+    op("f20f2ac8f20f59c1f20f2dd05251")
+    invoke(get(42),4)
+    byte(195)
+}
+fn display(buffer) {
+    if buffer { op("8b0c24") } else { op("31c9") }
+    windows_call(get(40))
+}
+fn quoted(begin,end) {
+    iconst(pc()+6666)
+    byte(233)
+    dword(end-begin+1)
+    while begin<end { byte(get(begin)) begin=begin+1 }
+    byte(0)
+}
+fn interpolate() {
+    iconst(4096)
+    byte(80)
+    invoke(get(12),1)
+    op("41c7048600000000050000100050")
+    start=get(1)+1
+    end=get(0)-1
+    i=start
+    while i<end {
+        if get(i)==123 {
+            if i>start { quoted(start,i) display(1) }
+            seek(i+1)
+            expression(1)
+            if not matches("}") or get(0)>end { error("Invalid interpolation") }
+            display(1)
+            start=get(0)
+            i=start-1
+        }
+        i=i+1
+    }
+    if start<end { quoted(start,end) display(1) }
+    byte(88)
+    seek(end+1)
+}
+fn decimal() {
+    n=0
+    i=get(1)
+    while i<get(0) { n=n*10+get(i)-48 i=i+1 }
+    if get(0)-get(1)>9 {
+        # Accumulate long literals with scalar SSE2.
+        op("660f57c0")
+        iconst(10)
+        op("f20f2ac8")
+        i=get(1)
+        while i<get(0) {
+            iconst(get(i)-48)
+            op("f20f2ad0f20f59c1f20f58c2")
+            i=i+1
+        }
+        rval()
+    } else { fconst(n) }
+    scan()
+    if take(".") {
+        if get(2)!=2 or get(0)-get(1)>9 { error("Invalid decimal") }
+        i=get(1)
+        d=1
+        f=0
+        while i<get(0) { f=f*10+get(i)-48 d=d*10 i=i+1 }
+        iconst(f)
+        op("f20f2ac8")
+        iconst(d)
+        op("f20f2ad0f20f5ecaf20f58c1")
+        rval()
+        scan()
+    }
+}
+fn combine(token,wide,left) {
+    if left==1 and get(28)==1 and (token==61 or token==33) {
+        byte(80)
+        invoke(get(785),2)
+        if token==33 { op("83f001") }
+        real()
+        set(28,2)
+        return 0
+    }
+    if left!=5 and get(28)==5 { error("Matrix expected on left") }
+    if left==5 {
+        if token==37 { error("Matrix remainder unsupported") }
+        if get(786) and operation(token) and not get(780) {
+            byte(80)
+            fconst(token) byte(80)
+            fconst(get(28)==5) byte(80)
+            invoke(get(786),4)
+            set(28,5)
+            return 0
+        }
+        if not get(64) and not get(773) and operation(token) {
+            vector_matrix(operation(token),get(28)==5)
+            return 0
+        }
+        byte(80)
+        fconst(token+100*wide)
+        byte(80)
+        fconst(get(28)==5)
+        byte(80)
+        invoke(get(62),4)
+        set(28,5)
+        return 0
+    }
+    if token==43 and (left==1 or get(28)==1) {
+        byte(80)
+        iconst(4096)
+        byte(80)
+        invoke(get(12),1)
+        op("41c7048600000000050000100050488b442410")
+        display(1)
+        op("488b442408")
+        display(1)
+        op("584883c410")
+        set(28,1)
+        return 0
+    }
+    arithmetic(token,wide)
+}
+fn arithmetic(token,wide) {
+    op("66480f6ec858")
+    xval()
+    if token==43 { op("f20f58c1") }
+    if token==45 { op("f20f5cc1") }
+    if token==42 { op("f20f59c1") }
+    if token==47 { op("f20f5ec1") }
+    if token==37 {
+        op("f20f2cc0f20f2cc999f7f989d0")
+        real()
+        return 0
+    }
+    if token==61 or token==33 or token==60 or token==62 {
+        if token==60 { op("660f2ec8") } else { op("660f2ec1") }
+        if token==61 or token==33 {
+            op("0f94c00f9bc220d0")
+            if token==33 { op("3401") }
+        } else {
+            if wide { op("0f93c0") } else { op("0f97c0") }
+        }
+        op("0fb6c0")
+        real()
+        set(28,2)
+        return 0
+    }
+    rval()
+    set(28,0)
+}
+fn testvalue() { op("4889c24801d2") }
+fn logical() { testvalue() op("0f95c00fb6c0") real() set(28,2) }
+fn clock_value() {
+    io_frame()
+    op("488d4c2428")
+    external(13)
+    op("488d4c2430")
+    external(14)
+    op("f2480f2a442428f2480f2a4c2430f20f5ec1")
+    rval()
+    op("c9")
+}
+fn integer_index() {
+    xval()
+    op("f20f2cc085c0")
+    branch_to(136,get(44))
+    op("f20f2ac8660f2ec1")
+    branch_to(133,get(44))
+}
+fn branch_to(cc,target) {
+    p=branch(cc)
+    link(p,target)
+}
+fn indexed_result() {
+    strings=get(28)==9
+    if not array_ref() { op("498b0486") set(28,strings) }
+    else { if strings { set(28,9) } }
+}
+fn array_ref() {
+    byte(80)
+    expression(1)
+    if take(":") {
+        integer_index()
+        real()
+        byte(80)
+        expression(1)
+        integer_index()
+        real()
+        byte(80)
+        need("]")
+        invoke(get(60),3)
+        set(28,3)
+        return 1
+    }
+    if take(",") {
+        integer_index()
+        byte(80)
+        expression(1)
+        need("]")
+        checked_offset(1)
+    } else {
+        need("]")
+        checked_offset(0)
+    }
+    return 0
+}
+fn checked_offset(matrix) {
+    integer_index()
+    if matrix {
+        op("5a59458b448efc4439c0")
+        branch_to(131,get(44))
+        op("410fafd0")
+        branch_to(128,get(44))
+        op("01d0")
+    } else { byte(89) }
+    op("413b048e")
+    branch_to(131,get(44))
+    op("8d444101")
+    return 0
+}
+fn new_array(n) {
+    iconst(n)
+    op("506a00")
+    invoke(get(43),2)
+}
+fn builtin(pos,count) {
+    resume=get(1)
+    seek(pos)
+    if matches("zwInvokeDouble") and count==5 and get(780) {
+        # Four f64 argument slots, rightmost on top. The callee returns XMM0.
+        op("5866480f6ed85866480f6ed05866480f6ec85866480f6ec058")
+        io_frame() op("ffd0c9") rval()
+        set(28,0) seek(resume) return 0
+    }
+    if matches("zwCopyView") and count==2 and get(780) {
+        # Destination was allocated by the loader. Copy only its full doubles.
+        op("5a5856574889d6418b0c86498d7c8604f348a55f5e")
+        set(28,0) seek(resume) return 0
+    }
+    if matches("zwTape") and not count and get(780) {
+        # Static 8192-double tape between OpenCL cache and FFI slots.
+        iconst(1850000) op("41c7048600200000")
+        set(28,3) seek(resume) return 0
+    }
+    if matches("zwIdentity") and count==1 and get(780) {
+        byte(88) real() set(28,0) seek(resume) return 0
+    }
+    if matches("zwReadByte") and not count and get(780) {
+        windows_call(get(18)) real() seek(resume) return 0
+    }
+    if matches("zwPrompt") and count==1 and get(780) {
+        byte(88) display(0) iconst(0) seek(resume) return 0
+    }
+    if matches("abs") and count==1 { op("58480fbaf03f") seek(resume) return 0 }
+    if matches("invalid_array") and count==0 { p=jump() link(p,get(44)) seek(resume) return 0 }
+    if matches("columns") and count==1 { op("58418b4486fc") real() seek(resume) return 0 }
+    if (matches("ones") or matches("zeros")) and count==2 {
+        byte(88)
+        integer_index()
+        op("85c0")
+        branch_to(132,get(44))
+        op("48870424")
+        integer_index()
+        op("0faf0424")
+        branch_to(128,get(44))
+        op("506a")
+        byte(matches("ones"))
+        invoke(get(43),2)
+        op("5941894c86fc")
+        set(28,5)
+        seek(resume)
+        return 0
+    }
+    if matches("blend") and count==3 { set(28,5) }
+    if matches("sum") and count==1 {
+        op("59418b148e660f57c0")
+        if not get(64) and not get(774) { ordered_sum() }
+        op("85d2")
+        end=branch(132)
+        loop=pc()
+        op("f2410f58448e0483c102ffca")
+        branch_to(133,loop)
+        here(end)
+        rval()
+    } else {
+        if matches("len") and count==1 { op("58418b0486") real() }
+        else {
+            if matches("sqrt") and count==1 { byte(88) xval() op("f20f51c0") rval() }
+            else {
+                if (matches("ones") or matches("zeros")) and count==1 {
+                    byte(88)
+                    integer_index()
+                    op("506a")
+                    byte(matches("ones"))
+                    invoke(get(43),2)
+                    set(28,3)
+                } else {
+                    seek(resume)
+                    if not inline_leaf(pos,count) {
+                        call_code(pos,count)
+                        j=205000
+                        while j<205000+3*get(5) {
+                            if same(pos,get(j)) {
+                                t=get(1370000+j-205000)
+                                if t { set(28,t) }
+                                break
+                            }
+                            j=j+3
+                        }
+                    }
+                    return 0
+                }
+            }
+        }
+    }
+    seek(resume)
+}
+# A thread receives a private argument vector and writes its result back
+# before the joiner reads it. Preserve Windows nonvolatile registers.
+fn thread_entry() {
+    op("555741564157534889cb")
+    op("4c8d3d")
+    dword(0-pc()-6660)
+    op("4d8db700001000")
+    op("8b530485d2")
+    ready=branch(132)
+    op("31c9")
+    again=pc()
+    op("ff74cb1048ffc139d1")
+    branch_to(130,again)
+    here(ready)
+    op("8b034c01f8ffd08b4b04488d24cc488943085b415f415e5f5dc3")
+}
+fn spawn() {
+    pos=get(1)
+    scan()
+    new_array(16)
+    op("498d44860450c700")
+    patchpos=hole()
+    count=0
+    while take(",") {
+        if count>=6 { error("Thread argument limit") }
+        expression(1)
+        op("488b0c24488941")
+        byte(16+8*count)
+        count=count+1
+    }
+    need(")")
+    i=210000+3*get(6)
+    set(i,pos)
+    set(i+1,count)
+    set(i+2,0-patchpos)
+    set(6,get(6)+1)
+    op("4c8b0c2441c74104")
+    dword(count)
+    io_frame()
+    op("31c931d24c8d05")
+    dword(get(45)-pc()-4)
+    op("48894c242048894c2428")
+    external(16)
+    op("c9594885c0")
+    branch_to(132,get(19))
+    op("488941508d4100")
+    op("4889c84c29f8")
+}
+fn join_thread() {
+    expression(1)
+    need(")")
+    op("4c01f850")
+    io_frame()
+    op("488b4850baffffffff")
+    external(10)
+    op("488b4d08488b4950")
+    external(6)
+    op("c958488b4008")
+}

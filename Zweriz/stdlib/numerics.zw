@@ -1,0 +1,38 @@
+extern "ucrtbase.dll" zw_log(f64) -> f64
+extern "ucrtbase.dll" zw_cos(f64) -> f64
+extern "ucrtbase.dll" zw_trunc(f64) -> f64
+extern "bcrypt.dll" zw_BCryptGenRandom(ptr,ptr,u32,u32) -> i32
+# Buffer random bytes so a tensor does not need a system call per element.
+fn random_float() {
+    b=mem.static(4100)
+    p=mem.load32(b,4096)
+    if p==0 {
+        if zw_BCryptGenRandom(ffi.ptr(0),ffi.ptr(b),4096,2)!=0 { fail(1) }
+        p=4096
+    }
+    p-=8
+    mem.store32(b,4096,p)
+    hi=mem.load32(b,p)
+    lo=zw_trunc(mem.load32(b,p+4)/2048)
+    return (hi*2097152+lo)/9007199254740992
+}
+fn random_randint(low: f64,high: f64) {
+    a=zw_trunc(low)
+    b=zw_trunc(high)
+    if b<a or b-a>=9007199254740992 { invalid_array() }
+    return a+zw_trunc(random_float()*(b-a+1))
+}
+fn random_uniform(rows: f64,cols: f64,low: f64,high: f64) {
+    if low>high { invalid_array() }
+    out=zeros(rows,cols)
+    for i=0 to len(out) { out[i]=low+(high-low)*random_float() }
+    return out
+}
+fn random_normal(rows: f64,cols: f64,mean: f64,sd: f64) {
+    out=zeros(rows,cols)
+    for i=0 to len(out) {
+        radius=sqrt(-2*zw_log(1-random_float()))
+        out[i]=mean+sd*radius*zw_cos(6.283185307*random_float())
+    }
+    return out
+}

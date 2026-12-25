@@ -1,0 +1,43 @@
+# gpu.wait() ends a group. Both paths perform the same two CPU sums.
+# Time through readback, then verify the CPU work and all GPU results.
+fn run(a: array,other: array,grouped) {
+    start=time.now()
+    if grouped {
+        GPU { b=a+1 }
+        total=sum(other)
+        GPU { c=b*2 }
+        total=total+sum(other)
+        GPU { d=b+c }
+    } else {
+        GPU { b=a+1 }
+        gpu.wait()
+        total=sum(other)
+        GPU { c=b*2 }
+        gpu.wait()
+        total=total+sum(other)
+        GPU { d=b+c }
+    }
+    elapsed=time.now()-start
+    if total!=131072 { return -1 }
+    for i=0 to len(a) {
+        if b[i]!=i+1 or c[i]!=2*(i+1) or d[i]!=3*(i+1) { return -1 }
+    }
+    return elapsed*1000
+}
+a=zeros(65536)
+other=ones(65536)
+for i=0 to len(a) { a[i]=i }
+for sample=0 to 16 {
+    if sample%2==0 {
+        scratch { b=run(a,other,0) }
+        scratch { r=run(a,other,1) }
+    } else {
+        scratch { r=run(a,other,1) }
+        scratch { b=run(a,other,0) }
+    }
+    print(b)
+    print(r)
+}
+print(gpu.dispatches())
+print(gpu.uploads())
+print(gpu.downloads())

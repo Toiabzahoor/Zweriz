@@ -1,0 +1,29 @@
+# A saved list in the current directory. Run again to see earlier items.
+path="shopping.txt"
+newline=string.from_char_code(10)
+saved=""
+if io.exists(path) {
+    saved=io.read(path)
+    if not io.ok() {
+        print("Cannot read the list as UTF-8 text within 4095 bytes.")
+        os.exit(1)
+    }
+}
+print("Shopping list")
+if string.len(saved)>0 {
+    items=split(string.trim(saved),newline)
+    for item in items { print("- "+string.trim(item)) }
+}
+name=input("Add an item or press Enter to finish: ")
+if name!="" {
+    line=name+newline
+    if string.len(saved)+string.len(line)>4095 {
+        print("List full. Nothing saved.")
+        os.exit(1)
+    }
+    if not io.append(path,line) {
+        print("Could not save the item.")
+        os.exit(1)
+    }
+    print("Saved "+name)
+}

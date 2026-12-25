@@ -1,0 +1,400 @@
+# Zweriz native compiler. Memory holds source, scanner state and local names.
+# State cells 0..3 are cursor, token start, token kind and name count.
+fn digit(c) {
+    return c >= 48 and c <= 57
+}
+
+fn letter(c) {
+    return (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+}
+
+fn peek() {
+    return get(get(0))
+}
+
+fn advance() {
+    set(0, get(0) + 1)
+}
+
+fn scan() {
+    while peek() != 0 and (peek() <= 32 or peek() == 35) {
+        if peek() == 35 {
+            while peek() != 0 and peek() != 10 {
+                advance()
+            }
+        } else {
+            advance()
+        }
+    }
+    set(1, get(0))
+    c = peek()
+    set(2, c)
+    if c == 0 {
+        return 0
+    }
+    advance()
+    if letter(c) {
+        set(2, 1)
+        while letter(peek()) or digit(peek()) {
+            advance()
+        }
+    } else {
+        if digit(c) {
+            set(2, 2)
+            while digit(peek()) {
+                advance()
+            }
+        } else {
+            if c == 34 {
+                while peek() != 34 {
+                    if peek() < 32 or peek() == 92 {
+                        fail(get(0))
+                    }
+                    advance()
+                }
+                advance()
+            } else {
+                if (c == 33 or c == 60 or c == 61 or c == 62) and peek() == 61 {
+                    advance()
+                }
+            }
+        }
+    }
+    return get(2)
+}
+
+fn matches(s) {
+    i = get(1)
+    while i < get(0) {
+        if at(s, i - get(1)) != get(i) {
+            return 0
+        }
+        i = i + 1
+    }
+    return at(s, i - get(1)) == 0
+}
+
+fn take(s) {
+    if matches(s) {
+        scan()
+        return 1
+    }
+    return 0
+}
+
+fn need(s) {
+    if not take(s) {
+        fail(get(1))
+    }
+}
+
+fn copy_token() {
+    i = get(1)
+    while i < get(0) {
+        put(get(i))
+        i = i + 1
+    }
+    scan()
+}
+
+fn remember(declare) {
+    i = 0
+    while i < get(3) {
+        p = get(4 + i)
+        j = get(1)
+        while j < get(0) and get(j) == get(p) {
+            j = j + 1
+            p = p + 1
+        }
+        if j == get(0) and not letter(get(p)) and not digit(get(p)) {
+            return 0
+        }
+        i = i + 1
+    }
+    if i >= 1020 {
+        fail(get(1))
+    }
+    set(4 + i, get(1))
+    set(3, i + 1)
+    if declare {
+        emit("word v_")
+        j = get(1)
+        while j < get(0) {
+            put(get(j))
+            j = j + 1
+        }
+        emit(" = 0;")
+        put(10)
+    }
+    return 1
+}
+
+# Discover function-scoped assignments before emitting nested blocks.
+fn locals(nested) {
+    start = get(1)
+    depth = nested
+    while get(2) != 0 {
+        if matches("{") {
+            depth = depth + 1
+        }
+        if matches("}") {
+            depth = depth - 1
+            if depth == 0 and nested {
+                break
+            }
+        }
+        if get(2) == 1 {
+            pos = get(1)
+            scan()
+            if matches("=") {
+                set(0, pos)
+                scan()
+                remember(1)
+                scan()
+            }
+        } else {
+            scan()
+        }
+    }
+    set(0, start)
+    scan()
+}
+
+fn name() {
+    if get(2) != 1 {
+        fail(get(1))
+    }
+    emit("v_")
+    copy_token()
+}
+
+fn atom() {
+    if take("-") {
+        emit("- ")
+        atom()
+        return 0
+    }
+    if take("not") {
+        emit("!")
+        atom()
+        return 0
+    }
+    if take("(") {
+        emit("(")
+        expression()
+        need(")")
+        emit(")")
+        return 0
+    }
+    if get(2) == 2 {
+        while get(get(1)) == 48 and get(1) + 1 < get(0) {
+            set(1, get(1) + 1)
+        }
+        copy_token()
+        return 0
+    }
+    if get(2) == 34 {
+        emit("(word)")
+        copy_token()
+        return 0
+    }
+    if take("true") {
+        emit("1")
+        return 0
+    }
+    if take("false") {
+        emit("0")
+        return 0
+    }
+    if take("print") {
+        need("(")
+        if get(2) == 34 {
+            emit("v_line(")
+        } else {
+            emit("v_number(")
+        }
+        expression()
+        need(")")
+        emit(")")
+        return 0
+    }
+    name()
+    if take("(") {
+        emit("(")
+        if not matches(")") {
+            expression()
+            while take(",") {
+                emit(", ")
+                expression()
+            }
+        }
+        need(")")
+        emit(")")
+    }
+}
+
+fn expression() {
+    atom()
+    while true {
+        if take("and") {
+            emit(" && ")
+        } else {
+            if take("or") {
+                emit(" || ")
+            } else {
+                if matches("+") or matches("-") or matches("*") or matches("/") or matches("%") or matches("==") or matches("!=") or matches("<") or matches(">") or matches("<=") or matches(">=") {
+                    put(32)
+                    copy_token()
+                    put(32)
+                } else {
+                    break
+                }
+            }
+        }
+        atom()
+    }
+}
+
+fn block() {
+    need("{")
+    emit(" {")
+    put(10)
+    while not take("}") {
+        statement()
+    }
+    emit("}")
+    put(10)
+}
+
+fn statement() {
+    if take("if") {
+        emit("if (")
+        expression()
+        emit(")")
+        block()
+        if take("else") {
+            emit("else")
+            block()
+        }
+        return 0
+    }
+    if take("while") {
+        emit("while (")
+        expression()
+        emit(")")
+        block()
+        return 0
+    }
+    if take("break") {
+        emit("break")
+    } else {
+        if take("return") {
+            emit("return ")
+            expression()
+        } else {
+            if get(2) != 1 {
+                fail(get(1))
+            }
+            pos = get(1)
+            scan()
+            assign = matches("=")
+            if not assign and not matches("(") {
+                fail(pos)
+            }
+            set(0, pos)
+            scan()
+            if assign {
+                name()
+                need("=")
+                emit(" = ")
+            }
+            expression()
+        }
+    }
+    emit(";")
+    put(10)
+    take(";")
+}
+
+fn function_def(prototype) {
+    set(3, 0)
+    emit("word ")
+    name()
+    need("(")
+    emit("(")
+    if matches(")") {
+        emit("void")
+    } else {
+        while true {
+            emit("word ")
+            remember(0)
+            name()
+            if not take(",") {
+                break
+            }
+            emit(", ")
+        }
+    }
+    need(")")
+    need("{")
+    if prototype {
+        emit(");")
+        put(10)
+        depth = 1
+        while depth > 0 {
+            if get(2) == 0 {
+                fail(get(1))
+            }
+            if matches("{") {
+                depth = depth + 1
+            }
+            if matches("}") {
+                depth = depth - 1
+            }
+            scan()
+        }
+    } else {
+        emit(") {")
+        put(10)
+        locals(1)
+        while not take("}") {
+            statement()
+        }
+        emit("return 0; }")
+        put(10)
+    }
+}
+
+fn compile() {
+    i = 1024
+    c = read()
+    while c >= 0 {
+        if i >= 1048575 or c == 0 {
+            fail(i)
+        }
+        set(i, c)
+        i = i + 1
+        c = read()
+    }
+    set(i, 0)
+    pass = 1
+    while pass >= 0 {
+        set(0, 1024)
+        scan()
+        while take("fn") {
+            function_def(pass)
+        }
+        pass = pass - 1
+    }
+    emit("word zw_entry(void) {")
+    put(10)
+    set(3, 0)
+    locals(0)
+    while get(2) != 0 {
+        statement()
+    }
+    emit("return 0; }")
+    put(10)
+}
+
+compile()

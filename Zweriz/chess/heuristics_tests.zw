@@ -1,0 +1,20 @@
+import heuristics
+
+fn test_positional_scores() {
+    ctx=init_heuristics(3)
+    boards=zeros(3,64)
+    boards[0,0]=4
+    boards[0,27]=1
+    boards[0,7]=-2
+    boards[1,0]=-5
+    boards[1,27]=3
+    boards[1,36]=-1
+    boards[2,27]=2
+    boards[2,36]=-2
+    white=evaluate_batch(ctx,boards,0,3)
+    black=evaluate_batch(ctx,boards,1,2)
+    assert(len(white)==3 and len(black)==2)
+    assert(white[0]==33 and white[1]==-71.5 and white[2]==0)
+    assert(black[0]==-33 and black[1]==71.5)
+    assert(len(evaluate_batch(ctx,boards,0,0))==0)
+}

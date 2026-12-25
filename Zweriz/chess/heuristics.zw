@@ -57,53 +57,35 @@ fn init_heuristics(batch_size) {
     return ctx
 }
 
-fn evaluate_batch(ctx, batch_grids, my_color, universe_count) {
-    vP = 10.0; vN = 30.0; vB = 30.0; vR = 50.0; vQ = 90.0
+# Evaluate a square directly so each board needs one score matrix.
+fn positional_score(piece,wp,bp,wn,bn,center) {
+    if piece==1 { return 10+wp }
+    if piece==-1 { return -10-bp }
+    if piece==2 { return 30+wn }
+    if piece==-2 { return -30-bn }
+    if piece==3 { return 30+center }
+    if piece==-3 { return -30-center }
+    if piece==4 { return 50 }
+    if piece==-4 { return -50 }
+    if piece==5 { return 90 }
+    if piece==-5 { return -90 }
+    return 0
+}
 
-    w_pawn_arr = ctx.w_pawn
-    b_pawn_arr = ctx.b_pawn
-    w_knight_arr = ctx.w_knight
-    b_knight_arr = ctx.b_knight
-    center_arr = ctx.center
-
-    batch_size = len(batch_grids)
-    eval_matrix = zeros(batch_size, 64)
-
+fn positional_rows(grids,wp,bp,wn,bn,center) {
     GPU {
-        w_P_mask = blend(batch_grids == 1.0, 1.0, 0.0)
-        w_N_mask = blend(batch_grids == 2.0, 1.0, 0.0)
-        w_B_mask = blend(batch_grids == 3.0, 1.0, 0.0)
-        w_R_mask = blend(batch_grids == 4.0, 1.0, 0.0)
-        w_Q_mask = blend(batch_grids == 5.0, 1.0, 0.0)
-
-        b_P_mask = blend(batch_grids == -1.0, 1.0, 0.0)
-        b_N_mask = blend(batch_grids == -2.0, 1.0, 0.0)
-        b_B_mask = blend(batch_grids == -3.0, 1.0, 0.0)
-        b_R_mask = blend(batch_grids == -4.0, 1.0, 0.0)
-        b_Q_mask = blend(batch_grids == -5.0, 1.0, 0.0)
-
-        w_mat = (w_P_mask * vP) + (w_N_mask * vN) + (w_B_mask * vB) + (w_R_mask * vR) + (w_Q_mask * vQ)
-        b_mat = (b_P_mask * vP) + (b_N_mask * vN) + (b_B_mask * vB) + (b_R_mask * vR) + (b_Q_mask * vQ)
-
-        w_pos = (w_P_mask * w_pawn_arr) + (w_N_mask * w_knight_arr) + (w_B_mask * center_arr)
-        b_pos = (b_P_mask * b_pawn_arr) + (b_N_mask * b_knight_arr) + (b_B_mask * center_arr)
-
-        eval_matrix = (w_mat - b_mat) + (w_pos - b_pos)
+        values=positional_score(grids,wp,bp,wn,bn,center)
+        return row_sum(values)
     }
+}
 
-    color_mult = 1.0
-    if my_color == 1.0 { color_mult = -1.0 }
-
-    scores = zeros(universe_count)
-    for i = 0 to universe_count {
-        if i < universe_count {
-            s = 0.0
-            for j = 0 to 64 {
-                if j < 64.0 { s = s + eval_matrix[i, j] }
-            }
-            scores[i] = s * color_mult
-        }
-    }
-
+fn evaluate_batch(ctx,batch_grids,my_color,universe_count) {
+    scores=zeros(universe_count)
+    if universe_count==0 { return scores }
+    if columns(batch_grids)!=64 { invalid_array() }
+    rows=positional_rows(batch_grids,ctx.w_pawn,ctx.b_pawn,ctx.w_knight,ctx.b_knight,ctx.center)
+    side=1
+    if my_color==1 { side=-1 }
+    for i=0 to universe_count { scores[i]=side*rows[i] }
     return scores
 }

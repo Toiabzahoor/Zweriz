@@ -1,0 +1,66 @@
+extern "ucrtbase.dll" zw_floor(f64) -> f64
+extern "ucrtbase.dll" zw_ceil(f64) -> f64
+extern "ucrtbase.dll" zw_round(f64) -> f64
+extern "ucrtbase.dll" zw_pow(f64,f64) -> f64
+fn math_floor(x: f64) { return zw_floor(x) }
+fn math_ceil(x: f64) { return zw_ceil(x) }
+fn math_round(x: f64) { return zw_round(x) }
+fn math_pow(x: f64,y: f64) { return zw_pow(x,y) }
+fn array_shape(a) { return [len(a)/columns(a),columns(a)] }
+fn array_concat(a,b) {
+    out=zeros(len(a)+len(b))
+    for i=0 to len(a) { out[i]=a[i] }
+    for i=0 to len(b) { out[len(a)+i]=b[i] }
+    return out
+}
+fn array_push(a,x) { return array_concat(a,[x]) }
+fn array_pop(a) {
+    if len(a)==0 { return zeros(0) }
+    return a[0:len(a)-1]
+}
+fn math_transpose(a) {
+    w=columns(a)
+    h=len(a)/w
+    if h==0 { return zeros(0,1) }
+    out=zeros(w,h)
+    for r=0 to h {
+        for c=0 to w { out[c,r]=a[r,c] }
+    }
+    return out
+}
+fn math_trapz(a,dx: f64) {
+    total=0
+    for i=1 to len(a) { total+=(a[i-1]+a[i])/2 }
+    return total*dx
+}
+fn math_gradient(a,dx: f64) {
+    n=len(a)
+    out=zeros(n)
+    if n<2 { return out }
+    out[0]=(a[1]-a[0])/dx
+    for i=1 to n-1 { out[i]=(a[i+1]-a[i-1])/(2*dx) }
+    out[n-1]=(a[n-1]-a[n-2])/dx
+    return out
+}
+# Match the VM's saturating float to unsigned 64-bit conversion.
+fn zwBits(x,mode) {
+    if not (x>=1) { if mode==0 { return 0 } return 64 }
+    if x>=18446744073709551616 { if mode==0 { return 64 } return 0 }
+    n=zw_floor(x)
+    count=0
+    bit=0
+    while n>0 {
+        half=zw_floor(n/2)
+        if n!=half*2 {
+            if mode==1 { return bit }
+            count+=1
+        }
+        bit+=1
+        n=half
+    }
+    if mode==2 { return 64-bit }
+    return count
+}
+fn math_popcount(x: f64) { return zwBits(x,0) }
+fn math_tzcnt(x: f64) { return zwBits(x,1) }
+fn math_lzcnt(x: f64) { return zwBits(x,2) }

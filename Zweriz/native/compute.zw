@@ -1,0 +1,1237 @@
+# Device front end for the normal numeric statement grammar.
+# Cells 700..709 hold next SSA ID, body cursor, serial flag, constants,
+# private variables, helper scope, loop exits, nesting and return target.
+fn device_begin(serial) {
+    set(66,0)
+    set(68,0)
+    set(700,80)
+    set(701,1500000)
+    set(702,serial)
+    i=703
+    while i<715 { set(i,0) i=i+1 }
+    i=0
+    while i<400 { set(1400000+i,0) i=i+1 }
+}
+fn fresh() {
+    n=get(700)
+    set(700,n+1)
+    return n
+}
+fn word(v) {
+    if get(701)>=1580000 { error("GPU body too large") }
+    set(get(701),v)
+    set(701,get(701)+1)
+}
+fn inst(code,n) { word(n*65536+code) }
+fn unary(code,t,a) {
+    if a<0 { error("Expected scalar or indexed element") }
+    id=fresh()
+    inst(code,4) word(t) word(id) word(a)
+    return id
+}
+fn binary(code,t,a,b) {
+    if a<0 or b<0 { error("Index arrays in a sequential GPU block") }
+    id=fresh()
+    inst(code,5) word(t) word(id) word(a) word(b)
+    return id
+}
+fn choose_value(cond) {
+    id=fresh()
+    inst(169,6) word(4) word(id) word(cond) word(72) word(71)
+    return id
+}
+fn condition(a) { return binary(183,70,a,71) }
+fn uint_const(n) {
+    i=0
+    while i<get(703) {
+        if get(1400500+2*i)==n { return get(1400501+2*i) }
+        i=i+1
+    }
+    if i>=2048 { error("Too many GPU constants") }
+    id=fresh()
+    set(1400500+2*i,n)
+    set(1400501+2*i,id)
+    set(703,i+1)
+    return id
+}
+fn number_id(n) { return unary(112,4,uint_const(n)) }
+fn device_temp() {
+    i=get(704)
+    if i>=2048 { error("Too many GPU locals") }
+    id=fresh()
+    set(1405000+i,id)
+    set(704,i+1)
+    return id
+}
+fn device_types() {
+    spv(20,2) dword(70)
+    spv(43,4) dword(4) dword(71) dword(0)
+    spv(43,4) dword(4) dword(72) dword(1065353216)
+    spv(32,4) dword(73) dword(7) dword(4)
+    spv(21,4) dword(74) dword(32) dword(0)
+    i=0
+    while i<get(703) {
+        spv(43,4) dword(74) dword(get(1400501+2*i)) dword(get(1400500+2*i))
+        i=i+1
+    }
+}
+fn device_vars() {
+    i=0
+    while i<get(704) {
+        spv(59,5) dword(73) dword(get(1405000+i)) dword(7) dword(71)
+        i=i+1
+    }
+}
+fn mark_label(id) { inst(248,2) word(id) }
+fn go(id) { inst(249,2) word(id) }
+fn decide(test,yes,no) { inst(250,4) word(test) word(yes) word(no) }
+fn read_float(ptr) { return unary(61,4,ptr) }
+fn write_float(ptr,value) {
+    if ptr<0 or value<0 { error("Expected numeric assignment") }
+    inst(62,3) word(ptr) word(value)
+}
+fn device_ptr(index) { return binary(70,6,12,index) }
+fn cell_ptr(i) { return device_ptr(uint_const(i)) }
+fn check_index(x,n) {
+    k=unary(109,74,x)
+    exact=binary(180,70,x,unary(112,4,k))
+    valid=binary(167,70,exact,binary(184,70,x,n))
+    good=fresh()
+    bad=fresh()
+    decide(valid,good,bad)
+    mark_label(bad)
+    write_float(cell_ptr(1200),72)
+    inst(253,1)
+    mark_label(good)
+    return k
+}
+fn device_index(array) {
+    if array>=0 { error("Expected GPU array") }
+    id=0-array-1
+    x=device_expr(1)
+    n=read_float(cell_ptr(400+id))
+    if take(",") {
+        w=read_float(cell_ptr(800+id))
+        y=device_expr(1)
+        if not get(714) {
+            check_index(y,w)
+            check_index(x,binary(136,4,n,w))
+        }
+        x=binary(129,4,binary(133,4,x,w),y)
+    }
+    need("]")
+    if get(710) or get(714) { k=unary(109,74,x) }
+    else { k=check_index(x,n) }
+    base=unary(109,74,read_float(cell_ptr(id)))
+    return device_ptr(binary(128,74,base,k))
+}
+# In ordered code an unannotated argument used with len or indexing
+# is a collection. Scalar helper parameters bind directly at call sites.
+fn indexed_param(id) {
+    resume=get(1)
+    seek(get(713))
+    nested=0
+    found=0
+    while get(2) {
+        if matches("}") {
+            if not nested { break }
+            nested=nested-1
+        }
+        if matches("{") { nested=nested+1 }
+        if take("len") {
+            if take("(") and same(get(1),get(200000+id)) { found=1 break }
+        } else {
+            named_arg=get(2)==1 and same(get(1),get(200000+id))
+            scan()
+            if named_arg and matches("[") { found=1 break }
+        }
+    }
+    seek(resume)
+    return found
+}
+fn device_kind(id) {
+    kind=get(201000+id)
+    if id<get(7) and kind==0 { kind=get(1350000+get(49)*400+id) }
+    if kind==7 {
+        if get(713) and not indexed_param(id) { return 0 }
+        return 3
+    }
+    if kind!=0 and kind!=2 and kind!=3 and kind!=5 { error("Expected numeric GPU input") }
+    return kind
+}
+fn device_binding(pos,create) {
+    frame=get(705)
+    if frame {
+        i=0
+        while i<get(frame) {
+            if same(pos,get(frame+1+i)) { return get(frame+201+i) }
+            i=i+1
+        }
+        if not create or i>=200 { error("Unknown GPU helper local") }
+        id=device_temp()
+        set(frame+1+i,pos)
+        set(frame+201+i,id)
+        set(frame,i+1)
+        return id
+    }
+    if get(710) and same(pos,get(711)) { return get(712) }
+    if get(714) and same(pos,get(714)) { return get(756) }
+    id=local_id(pos)
+    if id<0 {
+        if not create { error("Unknown GPU variable") }
+        id=variable(pos)
+    }
+    kind=device_kind(id)
+    vector=kind==3 or kind==5
+    if get(702) {
+        if vector {
+            if not get(1400000+id) { set(1400000+id,2) }
+            return 0-id-1
+        }
+        if create { set(1400000+id,4) }
+        if not get(1400000+id) { set(1400000+id,1) }
+        return cell_ptr(id)
+    }
+    i=0
+    while i<get(66) {
+        if get(1340000+i)==id { return 20+3*i }
+        i=i+1
+    }
+    if i>=16 { error("Too many GPU inputs") }
+    set(1340000+i,id)
+    set(1340020+i,vector)
+    set(66,i+1)
+    if vector { set(68,id+1) }
+    return 20+3*i
+}
+fn helper_error(name,message) {
+    set(1,name)
+    emit("GPU helper ")
+    while letter(get(name)) or digit(get(name)) { put(get(name)) name=name+1 }
+    put(10)
+    error(message)
+}
+fn device_call(name) {
+    i=205000
+    while i<205000+3*get(5) and not same(name,get(i)) { i=i+3 }
+    if i>=205000+3*get(5) { helper_error(name,"Define the numeric function before the GPU block") }
+    if get(i)<get(23) { helper_error(name,"This library function cannot run on the GPU") }
+    depth=get(708)
+    if depth>=16 { helper_error(name,"GPU call depth exceeds 16. Replace recursion with a loop") }
+    set(708,depth+1)
+    frame=1410000+depth*512
+    n=0
+    while not take(")") {
+        if n>=64 { error("GPU argument limit") }
+        v=device_expr(1)
+        set(frame+410+n,v)
+        n=n+1
+        if not take(",") { need(")") break }
+    }
+    if n!=get(i+2) { helper_error(name,"Argument count does not match the function declaration") }
+    resume=get(1)
+    seek(get(i))
+    scan()
+    need("(")
+    j=0
+    while j<n {
+        set(frame+1+j,get(1))
+        scan()
+        if take(":") { scan() }
+        v=get(frame+410+j)
+        if v>=0 {
+            p=device_temp()
+            write_float(p,v)
+            v=p
+        }
+        set(frame+201+j,v)
+        j=j+1
+        if j<n { need(",") }
+    }
+    need(")")
+    if take("-") { need(">") scan() }
+    set(frame,n)
+    parent=get(705)
+    exit=get(706)
+    next=get(707)
+    set(705,frame)
+    set(706,0)
+    set(707,0)
+    result=device_temp()
+    set(frame+405,result)
+    end=fresh()
+    set(frame+406,end)
+    write_float(result,71)
+    device_suite()
+    go(end)
+    mark_label(end)
+    set(705,parent)
+    set(706,exit)
+    set(707,next)
+    set(708,depth)
+    seek(resume)
+    return read_float(result)
+}
+fn device_digits() {
+    if get(2)!=2 or get(0)-get(1)>9 { error("Expected GPU number") }
+    n=0
+    i=get(1)
+    while i<get(0) { n=n*10+get(i)-48 i=i+1 }
+    scan()
+    return number_id(n)
+}
+fn device_atom() {
+    if take("-") { return unary(127,4,device_atom()) }
+    if take("not") { return choose_value(binary(180,70,device_atom(),71)) }
+    if take("true") { return 72 }
+    if take("false") { return 71 }
+    if take("(") { v=device_expr(1) need(")") return v }
+    if get(2)==2 {
+        v=device_digits()
+        if take(".") {
+            d=1
+            i=get(1)
+            while i<get(0) { d=d*10 i=i+1 }
+            v=binary(129,4,v,binary(136,4,device_digits(),number_id(d)))
+        }
+        return v
+    }
+    if take("len") {
+        need("(")
+        a=device_expr(1)
+        need(")")
+        if a>=0 { error("len requires a GPU array") }
+        return read_float(cell_ptr(399-a))
+    }
+    if get(2)!=1 { error("Expected GPU expression") }
+    pos=get(1)
+    scan()
+    if take("(") { return device_call(pos) }
+    ref=device_binding(pos,0)
+    if take("[") { return read_float(device_index(ref)) }
+    if ref<0 or (not get(702) and not get(705)) { return ref }
+    return read_float(ref)
+}
+fn device_op() {
+    if matches("+") { return 129 }
+    if matches("-") { return 131 }
+    if matches("*") { return 133 }
+    if matches("/") { return 136 }
+    if matches("%") { return 140 }
+    if matches("==") { return 180 }
+    if matches("!=") { return 183 }
+    if matches("<") { return 184 }
+    if matches(">") { return 186 }
+    if matches("<=") { return 188 }
+    if matches(">=") { return 190 }
+    error("Unsupported GPU operator")
+}
+fn device_expr(minimum) {
+    x=device_atom()
+    while rank()>=minimum {
+        level=rank()
+        if level<=2 {
+            scan()
+            ptr=device_temp()
+            rhs=fresh()
+            end=fresh()
+            if level==1 {
+                write_float(ptr,72)
+                decide(condition(x),end,rhs)
+            } else {
+                write_float(ptr,71)
+                decide(condition(x),rhs,end)
+            }
+            mark_label(rhs)
+            write_float(ptr,choose_value(condition(device_expr(level+1))))
+            go(end)
+            mark_label(end)
+            x=read_float(ptr)
+        } else {
+            code=device_op()
+            scan()
+            y=device_expr(level+1)
+            if code>=180 { x=choose_value(binary(code,70,x,y)) }
+            else { x=binary(code,4,x,y) }
+        }
+    }
+    return x
+}
+fn device_if() {
+    yes=fresh()
+    no=fresh()
+    end=fresh()
+    decide(condition(device_expr(1)),yes,no)
+    mark_label(yes)
+    device_suite()
+    go(end)
+    mark_label(no)
+    if take("else") {
+        if take("if") { device_if() } else { device_suite() }
+    }
+    go(end)
+    mark_label(end)
+}
+fn device_loop(counted) {
+    exit=get(706)
+    next=get(707)
+    head=fresh()
+    body=fresh()
+    step=fresh()
+    end=fresh()
+    if counted {
+        id=device_binding(get(1),1)
+        scan()
+        need("=")
+        write_float(id,device_expr(1))
+        need("to")
+        limit=device_expr(1)
+        if limit<0 { error("Expected numeric loop limit") }
+    }
+    go(head)
+    mark_label(head)
+    if counted { test=binary(184,70,read_float(id),limit) }
+    else { test=condition(device_expr(1)) }
+    decide(test,body,end)
+    mark_label(body)
+    set(706,end)
+    set(707,step)
+    device_suite()
+    go(step)
+    mark_label(step)
+    if counted { write_float(id,binary(129,4,read_float(id),72)) }
+    go(head)
+    mark_label(end)
+    set(706,exit)
+    set(707,next)
+}
+fn device_stmt() {
+    if take(";") { return 0 }
+    if take("if") { device_if() return 0 }
+    if take("for") { device_loop(1) return 0 }
+    if take("while") { device_loop(0) return 0 }
+    if matches("break") or matches("continue") {
+        if not get(706) { error("GPU loop control outside loop") }
+        if take("break") { go(get(706)) } else { scan() go(get(707)) }
+        mark_label(fresh())
+        return 0
+    }
+    if take("return") {
+        v=device_expr(1)
+        if get(705) {
+            write_float(get(get(705)+405),v)
+            go(get(get(705)+406))
+        } else {
+            if not get(49) or get(63) { error("GPU return requires a function") }
+            if v<0 {
+                if get(709) and get(709)!=v { error("GPU return types differ") }
+                set(709,v)
+            } else {
+                if get(709)<0 { error("GPU return types differ") }
+                set(709,1)
+                write_float(cell_ptr(1201),v)
+            }
+            write_float(cell_ptr(1202),72)
+            inst(253,1)
+        }
+        mark_label(fresh())
+        return 0
+    }
+    if get(2)!=1 { error("Expected GPU statement") }
+    pos=get(1)
+    scan()
+    if take("(") { device_call(pos) return 0 }
+    ptr=device_binding(pos,not matches("["))
+    if take("[") {
+        if ptr>=0 { error("Cannot index scalar") }
+        set(1400000-1-ptr,3)
+        ptr=device_index(ptr)
+    }
+    if ptr<0 { error("Use an index to write an array in a loop") }
+    if take("=") { v=device_expr(1) }
+    else {
+        code=device_op()
+        if code>=180 { error("Expected GPU assignment") }
+        scan()
+        need("=")
+        v=binary(code,4,read_float(ptr),device_expr(1))
+    }
+    write_float(ptr,v)
+}
+fn device_suite() {
+    need("{")
+    device_body()
+}
+fn device_body() {
+    while not take("}") { device_stmt() }
+}
+# Mirror referenced arrays into the upper half of the Windows arena.
+# A handle maps to one device offset even when multiple names alias it.
+# Header: 400 locals, 400 lengths, 400 widths, status and return slots.
+fn mirror_base() { op("4d8d9600004000") }
+fn mirror_field(i) { op("f3410f1182") dword(i*4) }
+fn mirror_array(id,back) {
+    gpu_array(id)
+    op("418b0c86418b5486fc4d8d448604d1e805000800004d8d0c82")
+    if not back {
+        op("f30f2ac0") mirror_field(id)
+        op("f30f2ac1") mirror_field(id+400)
+        op("f30f2ac2") mirror_field(id+800)
+    }
+    op("85c9")
+    empty=branch(132)
+    loop=pc()
+    if back { op("f3410f5a4489fcf2410f1144c8f8") }
+    else { op("f2410f5a44c8f8f3410f114489fc") }
+    op("ffc9")
+    branch_to(133,loop)
+    here(empty)
+}
+fn mirror(back) {
+    mirror_base()
+    i=0
+    while i<get(3) {
+        mode=get(1400000+i)
+        if mode==4 or (mode==1 and not back) {
+            if back {
+                op("f3410f5a82") dword(4*i)
+                rval()
+                store_local(i)
+            } else {
+                load_local(i) xval() op("f20f5ac0") mirror_field(i)
+            }
+        }
+        if mode==3 or (mode==2 and not back) { mirror_array(i,back) }
+        i=i+1
+    }
+}
+# Parallelize only a single pointwise store. Every subscript must be
+# the induction variable. Shifted accesses, shared writes and arbitrary
+# helper memory accesses keep program order in one work item.
+fn independent_loop() {
+    if get(64) or not take("for") or get(2)!=1 { return 0 }
+    index=get(1)
+    scan()
+    if not take("=") or not take("0") or not take("to") or not take("len") or not take("(") { return 0 }
+    source=local_id(get(1))
+    if source<0 or same(index,get(1)) { return 0 }
+    kind=device_kind(source)
+    if kind!=3 and kind!=5 { return 0 }
+    scan()
+    if not take(")") or not take("{") { return 0 }
+    start=get(1)
+    if get(2)!=1 or same(index,start) { return 0 }
+    scan()
+    if not take("[") or not same(index,get(1)) { return 0 }
+    scan()
+    if not take("]") or not take("=") { return 0 }
+    while not matches("}") {
+        if not get(2) or matches("{") or matches("=") or matches(";") { return 0 }
+        if take("[") {
+            if not same(index,get(1)) { return 0 }
+            scan()
+            if not take("]") { return 0 }
+        } else {
+            name=get(1)
+            ident=get(2)==1
+            scan()
+            if ident and matches("(") { return 0 }
+        }
+    }
+    scan()
+    if not matches("}") { return 0 }
+    set(710,source+1)
+    set(711,index)
+    return start
+}
+# Only rectangular loops with one store and identical [row,column]
+# subscripts are independent even if every array aliases the destination.
+fn grid_bound(index) {
+    if not take("=") or not take("0") or not take("to") { return 0 }
+    if get(2)==2 {
+        n=small_integer()
+        if n<=0 or n>524287 { return 0 }
+        return 0-n
+    }
+    if get(2)!=1 or same(index,get(1)) { return 0 }
+    id=local_id(get(1))
+    if id<0 or get(201000+id)!=0 { return 0 }
+    scan()
+    return id+1
+}
+fn grid_subscript(row,col) {
+    if not take("[") or get(2)!=1 or not same(row,get(1)) { return 0 }
+    scan()
+    if not take(",") or get(2)!=1 or not same(col,get(1)) { return 0 }
+    scan()
+    return take("]")
+}
+fn grid_loop() {
+    if get(64) or not take("for") or get(2)!=1 { return 0 }
+    row=get(1)
+    scan()
+    rows=grid_bound(row)
+    if not rows or not take("{") or not take("for") or get(2)!=1 { return 0 }
+    col=get(1)
+    if same(row,col) or local_id(col)+1==rows { return 0 }
+    scan()
+    cols=grid_bound(col)
+    if not cols or local_id(row)+1==cols or not take("{") { return 0 }
+    start=get(1)
+    if get(2)!=1 or same(row,start) or same(col,start) { return 0 }
+    scan()
+    if not grid_subscript(row,col) or not take("=") { return 0 }
+    while not matches("}") and not matches(";") {
+        if not get(2) or matches("{") or matches("=") { return 0 }
+        if matches("[") {
+            if not grid_subscript(row,col) { return 0 }
+        } else {
+            name=get(2)==1
+            scan()
+            if name and matches("(") { return 0 }
+        }
+    }
+    take(";")
+    if not take("}") or not take("}") or not matches("}") { return 0 }
+    set(711,row)
+    set(714,col)
+    set(757,rows)
+    set(758,cols)
+    return start
+}
+# Branch to the ordered kernel for empty, fractional or unusual bounds.
+fn grid_extent(bound,slow) {
+    if bound<0 { iconst(0-bound) return 0 }
+    load_local(bound-1)
+    xval()
+    op("f20f2cc0f20f2ac8660f2ec1")
+    branch_to(133,slow)
+    op("85c0")
+    branch_to(142,slow)
+    op("3dffff0700")
+    branch_to(135,slow)
+}
+fn grid_device(start) {
+    seek(start)
+    set(710,1)
+    set(712,device_temp())
+    set(756,device_temp())
+    width=unary(109,74,read_float(cell_ptr(1203)))
+    gid=unary(113,74,15)
+    write_float(get(712),unary(112,4,binary(134,74,gid,width)))
+    write_float(get(756),unary(112,4,binary(137,74,gid,width)))
+    device_stmt()
+    take(";")
+    need("}") need("}") need("}")
+    entry=jump()
+    slow=pc()
+    fallback=jump()
+    here(entry)
+    grid_extent(get(757),slow)
+    op("4189c0")
+    grid_extent(get(758),slow)
+    op("4189c1")
+    i=0
+    while i<get(3) {
+        mode=get(1400000+i)
+        if mode==2 or mode==3 {
+            gpu_array(i)
+            # Validate column capacity and rows*physicalWidth <= length.
+            op("418b5486fc4439ca")
+            branch_to(130,get(44))
+            op("490fafd0418b0c864839ca")
+            branch_to(135,get(44))
+        }
+        i=i+1
+    }
+    op("4489c0") real() store_local(variable(get(711)))
+    op("4489c8") real() store_local(variable(get(714)))
+    op("4489c8410fafc050")
+    dispatch_indexed(1)
+    byte(89)
+    done=jump()
+    here(fallback)
+    return done
+}
+fn ordered_device() {
+    device_begin(1)
+    pos=get(1)
+    set(713,pos)
+    grid=grid_loop()
+    if grid {
+        done=grid_device(grid)
+        device_begin(1)
+        set(713,pos)
+    }
+    seek(pos)
+    start=independent_loop()
+    if start {
+        seek(start)
+        set(712,device_temp())
+        write_float(get(712),unary(112,4,15))
+        device_stmt()
+        need("}")
+        need("}")
+        counter=variable(get(711))
+        gpu_array(get(710)-1)
+        op("418b0486")
+        real()
+        store_local(counter)
+        op("f20f2cc085c0")
+        empty=branch(132)
+        op("89c1")
+        i=0
+        while i<get(3) {
+            mode=get(1400000+i)
+            if mode==2 or mode==3 {
+                gpu_array(i)
+                op("413b0c86")
+                branch_to(135,get(44))
+            }
+            i=i+1
+        }
+        byte(81)
+    } else {
+        seek(pos)
+        device_body()
+    }
+    dispatch_indexed(start)
+    if start { byte(89) here(empty) }
+    if grid { here(done) }
+}
+fn dispatch_indexed(start) {
+    gpu_lock()
+    mirror(0)
+    op("660f57c0") mirror_field(1200) mirror_field(1202)
+    if get(714) {
+        load_local(local_id(get(714)))
+        xval() op("f20f5ac0") mirror_field(1203)
+    }
+    gpu_open()
+    op("498d8600004000")
+    gpu_save(112)
+    if start { op("488b4508") } else { iconst(1) }
+    gpu_save(120)
+    op("418b86fcff3f00d1e88d048500200000")
+    gpu_save(128)
+    gpu_dispatch(0,-1)
+    mirror_base()
+    op("4183ba") dword(4800) byte(0)
+    branch_to(133,get(44))
+    mirror(1)
+    gpu_unlock()
+    if get(709) {
+        op("4183ba") dword(4808) byte(0)
+        skip=branch(132)
+        if get(709)<0 { load_local(0-get(709)-1) }
+        else { op("f3410f5a82") dword(4804) rval() }
+        op("c9c3")
+        here(skip)
+    }
+}
+# Preserve order for explicit control flow or indexed accesses. Simple
+# vector expressions map across all elements, including scalar helpers.
+fn indexed_helper(pos,depth) {
+    if depth>=12 { return 1 }
+    i=205000
+    while i<205000+3*get(5) and not same(pos,get(i)) { i=i+3 }
+    if i>=205000+3*get(5) or get(i)<get(23) { return 0 }
+    seek(get(i))
+    while not take("{") { if not get(2) { return 0 } scan() }
+    braces=1
+    while braces>0 {
+        if not get(2) { error("Invalid helper body") }
+        if matches("[") or matches("len") { return 1 }
+        if matches("{") { braces=braces+1 }
+        if matches("}") { braces=braces-1 }
+        name=get(1)
+        ident=get(2)==1
+        scan()
+        if ident and matches("(") {
+            resume=get(1)
+            if indexed_helper(name,depth+1) { return 1 }
+            seek(resume)
+        }
+    }
+    return 0
+}
+fn needs_order() {
+    vector=0
+    while not take("}") {
+        if not get(2) { error("Unclosed GPU block") }
+        if matches("for") or matches("while") or matches("if") or matches("[") or matches("len") { return 1 }
+        if get(2)==1 {
+            id=local_id(get(1))
+            if id>=0 {
+                t=device_kind(id)
+                if t==3 or t==5 { vector=1 }
+            }
+        }
+        ident=get(2)==1
+        name=get(1)
+        scan()
+        if ident and matches("(") {
+            resume=get(1)
+            if indexed_helper(name,0) { return 1 }
+            seek(resume)
+        }
+    }
+    return not vector
+}
+# Only admit side-effect-free numeric expressions into a dispatch group.
+# The normal host emitter compiles them after this dependency check.
+# 1340600+id records host reads (1) and writes (2) since the first map.
+fn host_operand(n) {
+    if take("-") { return host_operand(n) }
+    if take("(") { return host_numeric(n) and take(")") }
+    if get(2)==2 {
+        scan()
+        if take(".") {
+            if get(2)!=2 { return 0 }
+            scan()
+        }
+        return 1
+    }
+    if take("gpu") {
+        if not take(".") { return 0 }
+        if not (take("dispatches") or take("uploads") or take("downloads")) { return 0 }
+        return take("(") and take(")")
+    }
+    # A local named sum or len can be an indirect call, not a builtin.
+    aggregate=local_id(get(1))<0 and (take("sum") or take("len"))
+    if aggregate and not take("(") { return 0 }
+    if get(2)!=1 { return 0 }
+    id=local_id(get(1))
+    if id<0 { return 0 }
+    lane=map_lane(id,n)
+    if lane<n and get(1340140+lane) { return 0 }
+    kind=get(201000+id)
+    if id<get(7) and not kind { kind=get(1350000+get(49)*400+id) }
+    if kind==7 { return 0 }
+    if aggregate {
+        if kind!=3 and kind!=5 { return 0 }
+    } else {
+        if kind!=0 { return 0 }
+    }
+    if not get(1340600+id) { set(1340600+id,1) }
+    scan()
+    if aggregate { return take(")") }
+    return 1
+}
+fn host_numeric(n) {
+    if not host_operand(n) { return 0 }
+    while take("+") or take("-") or take("*") or take("/") {
+        if not host_operand(n) { return 0 }
+    }
+    return 1
+}
+fn host_assignment(n) {
+    if get(2)!=1 or get(50) { return 0 }
+    pos=get(1)
+    id=local_id(pos)
+    if id>=0 and (get(201000+id)!=0 or map_lane(id,n)<n) { return 0 }
+    if id>=0 and id<get(7) and get(1350000+get(49)*400+id)!=0 { return 0 }
+    scan()
+    if id>=0 and (matches("+") or matches("-") or matches("*") or matches("/")) { scan() }
+    if not take("=") or not host_numeric(n) { return 0 }
+    if id<0 and get(3)>=400 { return 0 }
+    set(1340600+variable(pos),2)
+    take(";")
+    return 1
+}
+fn map_target(step,n) {
+    set(1340400+step,0)
+    if take("}") {
+        take(";")
+        if step and not matches("GPU") {
+            set(1340400+step,get(1))
+            while not matches("GPU") {
+                if not host_assignment(n) { return 0 }
+            }
+            set(1340500+step,get(1))
+        }
+        if not take("GPU") or not take("{") { return 0 }
+        start=get(1)
+        set(713,0)
+        if needs_order() { return 0 }
+        seek(start)
+    }
+    if get(2)!=1 or matches("return") { return 0 }
+    target=get(1)
+    scan()
+    if not take("=") { return 0 }
+    if matches("zeros") or matches("ones") or matches("[") or reduction_kind() { return 0 }
+    return target
+}
+fn next_resident(output) {
+    target=map_target(0,0)
+    if not target or not same(output,target) { return 0 }
+    device_begin(0)
+    result=device_expr(1)
+    if get(66)!=1 or get(68)!=local_id(output)+1 { return 0 }
+    take(";")
+    return result
+}
+# Plan connected maps before emitting any code. Each local keeps a stable
+# lane. Cells 1340100..159 hold local, host input mode and result kind.
+# The two tables at 1340200 and 1340300 record expression and output lane.
+fn map_lane(id,n) {
+    i=0
+    while i<n and get(1340100+i)!=id { i=i+1 }
+    return i
+}
+fn plan_maps(target) {
+    # 754 saves the committed local count so failed lookahead cannot
+    # declare host variables. 755 marks a group with interleaved CPU work.
+    i=0
+    while i<400 { set(1340600+i,0) i=i+1 }
+    set(754,get(3))
+    set(755,0)
+    n=0
+    outputs=0
+    steps=0
+    expr=get(735)
+    end=get(1)
+    shape=get(68)
+    while steps<100 {
+        linked=steps==0
+        m=n
+        i=0
+        while i<get(66) {
+            id=get(1340000+i)
+            if get(1340600+id)==2 { return finish_maps(outputs,steps,n,shape,end) }
+            lane=map_lane(id,m)
+            if lane==m {
+                if m>=16 { return finish_maps(outputs,steps,n,shape,end) }
+                set(1340100+m,id)
+                set(1340120+m,1+get(1340020+i))
+                set(1340140+m,0)
+                m=m+1
+            } else {
+                if get(1340140+lane) or get(1340120+lane)==2 { linked=1 }
+            }
+            i=i+1
+        }
+        if not linked or not get(68) { break }
+        id=local_id(target)
+        if id>=0 and get(1340600+id) { break }
+        lane=map_lane(id,m)
+        count=outputs
+        if lane==m or not get(1340140+lane) { count=count+1 }
+        if lane==m { set(1340120+lane,0) m=m+1 }
+        # The shared staging area is 3 MiB. The 4 MiB script arena must
+        # hold at least one source plus every live double-precision output.
+        # A provisional single output is only committed once a second
+        # output fits. Otherwise the single-result path handles it.
+        if m>16 or (m>4 and (m+1)/2*4>3*(count+1)) { break }
+        kind=3
+        if device_kind(get(68)-1)==5 { kind=5 }
+        id=variable(target)
+        set(1340100+lane,id)
+        set(1340140+lane,kind)
+        set(201000+id,kind)
+        set(1340200+steps,expr)
+        set(1340300+steps,lane)
+        if steps and get(1340400+steps) { set(755,1) }
+        set(754,get(3))
+        steps=steps+1
+        outputs=count
+        n=m
+        end=get(1)
+        if steps==100 { break }
+        target=map_target(steps,n)
+        if not target { break }
+        expr=get(1)
+        device_begin(0)
+        device_expr(1)
+        take(";")
+    }
+    return finish_maps(outputs,steps,n,shape,end)
+}
+fn finish_maps(outputs,steps,n,shape,end) {
+    set(3,get(754))
+    if outputs<2 and (not get(755) or n>2) { return 0 }
+    set(751,steps)
+    set(752,n)
+    set(68,shape)
+    seek(end)
+    return 1
+}
+fn map_expression(step) {
+    device_begin(0)
+    set(66,get(752))
+    set(753,get(1340300+step))
+    seek(get(1340200+step))
+    return device_expr(1)
+}
+# The mirror reserves 2048 header floats. Use 1280..1791 for independent
+# partials, then combine them in a second dispatch on the in-order queue.
+fn reduction_kind() {
+    if get(2)!=1 or find_proc(get(1)) { return 0 }
+    pos=get(1)
+    scan()
+    call=matches("(")
+    seek(pos)
+    if not call { return 0 }
+    if matches("sum") { return 1 }
+    if matches("dot") { return 2 }
+    if matches("min") { return 3 }
+    if matches("max") { return 4 }
+    if matches("row_sum") { return 5 }
+    return 0
+}
+fn reduction_input() {
+    id=local_id(get(1))
+    if id<0 { error("GPU reduction needs a named array or matrix") }
+    kind=device_kind(id)
+    if kind!=3 and kind!=5 { error("GPU reduction expects an array or matrix") }
+    scan()
+    return id
+}
+fn reduce_value(kind,base,other,i) {
+    k=unary(109,74,i)
+    x=read_float(device_ptr(binary(128,74,base,k)))
+    if kind==2 { x=binary(133,4,x,read_float(device_ptr(binary(128,74,other,k)))) }
+    return x
+}
+fn reduction_pass(kind,a,b,final) {
+    device_begin(1)
+    count=read_float(cell_ptr(1203))
+    if final {
+        base=uint_const(1280)
+        limit=count
+        step=72
+        if kind==2 { kind=1 }
+    } else {
+        base=unary(109,74,read_float(cell_ptr(a)))
+        limit=read_float(cell_ptr(400+a))
+        step=count
+    }
+    other=0
+    if kind==2 { other=unary(109,74,read_float(cell_ptr(b))) }
+    start=unary(112,4,15)
+    rows=kind==5
+    if rows {
+        width=read_float(cell_ptr(800+a))
+        dest=device_ptr(binary(128,74,base,unary(109,74,binary(129,4,limit,start))))
+        start=binary(133,4,start,width)
+        limit=binary(129,4,start,width)
+        step=72
+        kind=1
+    }
+    acc=device_temp()
+    index=device_temp()
+    write_float(acc,reduce_value(kind,base,other,start))
+    write_float(index,binary(129,4,start,step))
+    head=fresh()
+    body=fresh()
+    end=fresh()
+    go(head)
+    mark_label(head)
+    i=read_float(index)
+    decide(binary(184,70,i,limit),body,end)
+    mark_label(body)
+    x=reduce_value(kind,base,other,i)
+    old=read_float(acc)
+    if kind<=2 { value=binary(129,4,old,x) }
+    else {
+        # Keep an existing NaN and propagate a new one.
+        test=binary(184+2*(kind==4),70,x,old)
+        take_x=binary(166,70,test,binary(183,70,x,x))
+        value=fresh()
+        inst(169,6) word(4) word(value) word(take_x) word(x) word(old)
+    }
+    write_float(acc,value)
+    write_float(index,binary(129,4,i,step))
+    go(head)
+    mark_label(end)
+    if not rows {
+        if final { dest=cell_ptr(0) }
+        else { dest=device_ptr(binary(128,74,uint_const(1280),unary(109,74,start))) }
+    }
+    write_float(dest,read_float(acc))
+    prepare_kernel(0)
+    enqueue_kernel()
+}
+# One work item per row. Reserve the words after the mirrored input for
+# contiguous results. Read only these words and widen into a new vector.
+fn gpu_rows(a) {
+    gpu_array(a)
+    op("418b4c86fc85c9")
+    branch_to(132,get(44))
+    op("418b048631d2f7f185d2")
+    branch_to(133,get(44))
+    op("506a00")
+    invoke(get(43),2)
+    op("418b0c8685c9")
+    empty=branch(132)
+    op("5051")
+    gpu_lock()
+    mirror_base()
+    mirror_array(a,0)
+    gpu_array(a)
+    op("418b0c86d1e88d840800080000c1e00250")
+    gpu_open()
+    op("498d8600004000")
+    gpu_save(112)
+    op("488b4510")
+    gpu_save(120)
+    op("c1e002")
+    gpu_save(200)
+    op("488b4508")
+    gpu_save(208)
+    op("48038424c8000000")
+    gpu_save(128)
+    gpu_context()
+    gpu_buffer()
+    gpu_api("clEnqueueWriteBuffer",0,-144,-184,0,0,-208,-112,0,0,0)
+    cache_inc(48)
+    reduction_pass(5,a,a,0)
+    gpu_api("clEnqueueReadBuffer",0,-144,-184,1,-208,-200,-112,0,0,0)
+    cache_inc(56)
+    gpu_close()
+    op("4883c40859584d8d8e000040004d8d548604")
+    expand_lane(4)
+    gpu_unlock()
+    here(empty)
+    set(28,3)
+}
+fn gpu_reduce(kind) {
+    if get(730) { error("Use plain GPU for reductions") }
+    scan()
+    need("(")
+    a=reduction_input()
+    b=a
+    if kind==2 { need(",") b=reduction_input() }
+    need(")")
+    take(";")
+    if kind==5 { gpu_rows(a) return 0 }
+    gpu_array(a)
+    op("418b0c86418b5486fc")
+    if b!=a {
+        gpu_array(b)
+        op("413b0c86")
+        branch_to(133,get(44))
+        op("413b5486fc")
+        branch_to(133,get(44))
+    }
+    op("31c085c9")
+    if kind>=3 { branch_to(132,get(44)) }
+    empty=branch(132)
+    op("b80002000039c10f42c150")
+    gpu_lock()
+    mirror_base()
+    op("f30f2ac0")
+    mirror_field(1203)
+    mirror_array(a,0)
+    if b!=a { mirror_array(b,0) }
+    gpu_open()
+    op("498d8600004000")
+    gpu_save(112)
+    op("488b4508")
+    gpu_save(120)
+    op("418b86fcff3f00d1e88d048500200000")
+    gpu_save(128)
+    gpu_context()
+    gpu_buffer()
+    gpu_api("clEnqueueWriteBuffer",0,-144,-184,0,0,-128,-112,0,0,0)
+    cache_inc(48)
+    reduction_pass(kind,a,b,0)
+    iconst(1)
+    gpu_save(120)
+    reduction_pass(kind,a,b,1)
+    gpu_api("clEnqueueReadBuffer",0,-144,-184,1,0,4,-112,0,0,0)
+    cache_inc(56)
+    gpu_close()
+    byte(88)
+    gpu_unlock()
+    op("f3410f5a8600004000")
+    rval()
+    here(empty)
+    set(28,0)
+}
+fn gpu_block() {
+    need("{")
+    # Host allocation establishes the result shape before device work.
+    while get(2)==1 {
+        start=get(1)
+        scan()
+        alloc=take("=") and (matches("zeros") or matches("ones") or matches("["))
+        seek(start)
+        if not alloc { break }
+        assignment64(0)
+        take(";")
+    }
+    if take("}") { return 0 }
+    pos=get(1)
+    set(713,0)
+    serial=needs_order()
+    seek(pos)
+    if serial {
+        if get(730) { error("Automatic and async dispatch require an array expression") }
+        ordered_device()
+        return 0
+    }
+    while not take("}") {
+        if get(2)!=1 { error("Expected GPU output name") }
+        pos=get(1)
+        returning=take("return")
+        if returning {
+            if not get(49) or get(63) { error("GPU return requires a function outside scratch") }
+        } else {
+            scan()
+            if not take("=") { error("Expected GPU assignment") }
+        }
+        reduce=reduction_kind()
+        if reduce {
+            gpu_reduce(reduce)
+            if returning {
+                need("}")
+                note_return()
+                op("c9c3")
+                return 0
+            }
+            id=variable(pos)
+            set(201000+id,get(28))
+            store_local(id)
+            continue
+        }
+        device_begin(0)
+        set(735,get(1))
+        result=device_expr(1)
+        set(738,get(1))
+        if not get(68) { error("GPU expression needs an array") }
+        take(";")
+        if get(730)==2 and (returning or not matches("}")) { error("Async dispatch needs one named result") }
+        output=-1
+        if not returning and not get(730) {
+            output=pos
+            resume=get(1)
+            locals=get(3)
+            old=local_id(pos)
+            if old>=0 { prior=get(201000+old) }
+            if plan_maps(pos) {
+                resident_maps()
+                set(751,0)
+                continue
+            }
+            set(3,locals)
+            if old>=0 { set(201000+old,prior) }
+            device_begin(0)
+            seek(get(735))
+            result=device_expr(1)
+            seek(resume)
+        }
+        gpu_compute(result,output)
+        if returning {
+            if not take("}") { error("GPU return must end the block") }
+            note_return()
+            op("c9c3")
+            return 0
+        }
+        id=variable(pos)
+        set(201000+id,get(28))
+        store_local(id)
+        if get(730)==2 { set(731,id+1) set(734,get(733)) }
+    }
+}

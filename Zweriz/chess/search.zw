@@ -1,0 +1,31 @@
+import chess
+
+# One-ply CPU search over legal moves with full board state.
+fn cpu_score(candidate,turn,weights) {
+    value = 0
+    for k = 0 to 64 {
+        piece = candidate.grid[k]
+        center = 7 - abs((k-k%8)/8-3.5) - abs(k%8-3.5)
+        if piece > 0 { value += weights[piece] + center }
+        if piece < 0 { value -= weights[-piece] + center }
+    }
+    if turn == 1 { value = -value }
+    return value
+}
+
+fn search(state,moves) {
+    best = zeros(0)
+    score = -1000000
+    weights = [0,100,320,330,500,900,20000]
+    for i = 0 to len(moves)/4 {
+        j = i*4
+        candidate = make_move(copy_board(state), moves[j], moves[j+1], moves[j+2], moves[j+3])
+        value = cpu_score(candidate,state.turn,weights)
+        if value > score {
+            score = value
+            best = moves[j:j+4]
+        }
+    }
+    return best
+}
+

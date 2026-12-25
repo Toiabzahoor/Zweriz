@@ -1,0 +1,382 @@
+# Windows x64 foreign calls. Store each imported symbol once in .bss.
+# Integer values convert from script doubles. ptr values keep all 64 bits.
+fn abi_type() {
+    if take("i32") { return 1 }
+    if take("u32") { return 2 }
+    if take("ptr") { return 3 }
+    if take("f64") { return 4 }
+    if take("void") { return 5 }
+    if take("isize") { return 6 }
+    error("Unknown foreign type")
+}
+fn abi_name(start,end) {
+    skip=jump()
+    pos=pc()
+    while start<end { byte(get(start)) start=start+1 }
+    byte(0)
+    here(skip)
+    op("488d05") dword(pos-pc()-4)
+}
+fn find_proc(pos) {
+    j=205000
+    while j<205000+3*get(5) {
+        if same(pos,get(j)) { return j }
+        j=j+3
+    }
+    return 0
+}
+fn abi_declare() {
+    if get(49) or get(2)!=34 { error("Expected a DLL name at file scope") }
+    dll=get(1)+1
+    end=get(0)-1
+    i=dll
+    while i<end {
+        c=get(i)
+        if not letter(c) and not digit(c) and c!=46 and c!=45 and c!=32 { error("Use a DLL basename") }
+        i=i+1
+    }
+    scan()
+    name=get(1)
+    last=get(0)
+    if get(2)!=1 or find_proc(name) { error("Invalid or duplicate foreign function") }
+    scan()
+    need("(")
+    count=0
+    while not take(")") {
+        if count>=16 { error("Foreign call argument limit") }
+        kind=abi_type()
+        if kind==5 { error("Invalid void argument") }
+        set(800+count,kind)
+        count=count+1
+        if not take(",") { need(")") break }
+    }
+    need("-") need(">")
+    result=abi_type()
+    skip=jump()
+    j=205000+3*get(5)
+    if j>=209995 { error("Function limit") }
+    set(j,name) set(j+1,pc()) set(j+2,count)
+    set(1740000+get(5),1)
+    i=0
+    while i<count {
+        t=0
+        if get(800+i)==3 { t=8 }
+        set(1620000+64*get(5)+i,t)
+        i=i+1
+    }
+    if result==3 { set(1370000+j-205000,8) }
+    slot=7602176+get(5)*8
+    set(5,get(5)+1)
+    op("554889e54883e4f04881ec90000000")
+    op("498b86") dword(slot)
+    op("4885c0")
+    cached=branch(133)
+    abi_name(dll,end)
+    # Search application directory and System32, excluding current directory.
+    op("4889c131d241b8000a0000")
+    external(19)
+    op("4885c0")
+    branch_to(132,get(19))
+    op("4889c1")
+    if get(780) { abi_name(name+3,last) } else { abi_name(name,last) }
+    op("4889c2")
+    external(20)
+    op("4885c0")
+    branch_to(132,get(19))
+    op("498986") dword(slot)
+    here(cached)
+    op("4989c3")
+    i=0
+    while i<count {
+        kind=get(800+i)
+        if kind!=3 and kind!=4 { op("f2480f2c85") }
+        else { op("488b85") }
+        dword(8*(count-i+1))
+        if i<4 and kind==4 {
+            op("66480f6e") byte(192+i*8)
+        } else {
+            if i==0 { op("4889c1") }
+            if i==1 { op("4889c2") }
+            if i==2 { op("4989c0") }
+            if i==3 { op("4989c1") }
+            if i>=4 { op("48894424") byte(i*8) }
+        }
+        i=i+1
+    }
+    op("41ffd3")
+    if result==1 { real() }
+    if result==2 { op("89c0") }
+    if result==2 or result==6 { op("f2480f2ac0") rval() }
+    if result==4 { rval() }
+    if result==5 { op("31c0") }
+    op("c9c3")
+    here(skip)
+}
+# Windows passes pointer-sized callback arguments in RCX, RDX, R8, R9.
+# Preserve nonvolatile registers used by the script machine.
+fn abi_callback() {
+    j=find_proc(get(1))
+    if not j or get(j+2)>4 or get(1370000+j-205000)!=8 { error("Callback requires a declared ptr return and up to four arguments") }
+    i=0
+    while i<get(j+2) {
+        if get(1620000+64*((j-205000)/3)+i)!=8 { error("Callback parameters must be ptr") }
+        i=i+1
+    }
+    scan()
+    need(")")
+    skip=jump()
+    addr=pc()
+    op("5741564157")
+    op("4c8d3d") dword(0-pc()-6660)
+    op("4d8db700001000")
+    n=get(j+2)
+    if n>=1 { byte(81) }
+    if n>=2 { byte(82) }
+    if n>=3 { op("4150") }
+    if n>=4 { op("4151") }
+    invoke(get(j+1),n)
+    op("415f415e5fc3")
+    here(skip)
+    op("488d05") dword(addr-pc()-4)
+    set(28,8)
+}
+fn abi_utf8() {
+    if get(28)!=1 { error("Expected string") }
+    # Count bytes and copy either source representation into a packed buffer.
+    op("483d00001000")
+    dynamic=branch(131)
+    op("4c01f831c9803c08007404ffc1ebf64889c2b801000000")
+    ready=jump()
+    here(dynamic)
+    op("498d94860000c0ff8b0a4883c204b804000000")
+    here(ready)
+    op("5052518d4108c1e803506a00")
+    invoke(get(43),2)
+    op("595a4158498d7c860441894c86fc41ff4486fc")
+    op("85c9")
+    empty=branch(132)
+    loop=pc()
+    op("448a0a44880f4c01c248ffc7ffc9")
+    branch_to(133,loop)
+    here(empty)
+    set(28,6)
+}
+fn abi_string() {
+    if get(28)!=6 { error("Expected UTF-8 buffer") }
+    op("418b4c86fc498d5486044531c0")
+    head=pc()
+    op("4139c8")
+    branch_to(131,get(44))
+    op("42803c0200")
+    end=branch(132)
+    op("41ffc0")
+    back=jump() link(back,head)
+    here(end)
+    op("4181f8ff0f0000")
+    branch_to(135,get(44))
+    op("524150")
+    invoke(get(12),1)
+    op("5a418b0c8685c9")
+    empty=branch(132)
+    op("4d8d0486")
+    loop=pc()
+    op("440fb64c0aff45890c88ffc9")
+    branch_to(133,loop)
+    here(empty)
+    op("0500001000")
+    set(28,1)
+}
+fn abi_call() {
+    need(".")
+    mode=0
+    if matches("callback") { mode=1 }
+    if matches("ptr") { mode=2 }
+    if matches("number") { mode=3 }
+    if matches("utf8") { mode=4 }
+    if matches("string") { mode=5 }
+    if not mode { error("Unknown ffi operation") }
+    scan() need("(")
+    if mode==1 { abi_callback() return 0 }
+    expression(1)
+    need(")")
+    if mode==2 {
+        if get(28)==6 { op("498d448604") }
+        else {
+            if get(28)!=0 { error("Expected number or buffer") }
+            xval() op("f2480f2cc0")
+        }
+        set(28,8)
+    }
+    if mode==3 {
+        if get(28)!=8 { error("Expected pointer") }
+        op("f2480f2ac0") rval() set(28,0)
+    }
+    if mode==4 { abi_utf8() }
+    if mode==5 { abi_string() }
+}
+# Fixed, zero-initialized byte storage with process lifetime.
+fn static_buffer() {
+    need("(")
+    n=small_integer()
+    need(")")
+    if n<0 or n+get(743)>500000 { error("Invalid static buffer size") }
+    id=1950001+get(743)/4
+    set(743,get(743)+8+((n+7)/8)*8)
+    if get(743)>500000 { error("Static storage exhausted") }
+    iconst(id)
+    op("41c74486fc") dword(n)
+    set(28,6)
+}
+fn typed_call(j) {
+    if get(j+2)>64 { error("Module argument limit") }
+    resume=get(1)
+    seek(get(j))
+    uniform=matches("random_uniform")
+    normal=matches("random_normal")
+    leaky=matches("nn_leaky_relu")
+    dropout=matches("nn_dropout")
+    tensor=(get(get(j))==110 and get(get(j)+1)==110 and get(get(j)+2)==95 and not matches("nn_step")) or matches("math_gradient") or matches("math_trapz") or matches("math_transpose")
+    gradient=matches("nn_grad")
+    dynamic=matches("ffi_call")
+    seek(resume)
+    i=0
+    while not take(")") {
+        if i>=get(j+2) { error("Too many arguments") }
+        unknown=0
+        if tensor and not i and get(2)==1 {
+            id=local_id(get(1))
+            if id>=0 and id<get(7) and get(1350000+get(49)*400+id)==7 {
+                pos=get(1)
+                scan()
+                unknown=matches(",") or matches(")")
+                seek(pos)
+            }
+        }
+        expression(1)
+        if tensor and not i and get(28)!=3 and get(28)!=5 {
+            # Untyped function parameters carry a handle at run time.
+            if not unknown { error("Expected numeric array or matrix") }
+            op("4885c0") branch_to(132,get(44))
+            op("483dffff0f00") branch_to(131,get(44))
+        }
+        t=get(1620000+64*((j-205000)/3)+i)
+        if t!=7 and t!=get(28) and not (t==0 and get(28)==2) { error("Wrong argument type") }
+        byte(80)
+        i=i+1
+        if not take(",") { need(")") break }
+    }
+    if uniform and i==1 {
+        fconst(1) byte(80) fconst(0) byte(80) fconst(1) byte(80)
+        i=4
+    }
+    if normal {
+        while i<4 { fconst(i!=2) byte(80) i=i+1 }
+    }
+    if dynamic and i>=2 {
+        while i<6 { fconst(0) byte(80) i=i+1 }
+    }
+    if (leaky or dropout) and i==1 {
+        fconst(1) byte(80)
+        fconst(2+98*leaky) arithmetic(47,0) byte(80)
+        i=2
+    }
+    if i!=get(j+2) { error("Wrong argument count") }
+    invoke(get(j+1),i)
+    set(28,get(1370000+j-205000))
+    if gradient { set(28,5) }
+}
+fn qualified_call(pos) {
+    console=matches("io")
+    scan()
+    if not take(".") { seek(pos) return 0 }
+    method=get(1)
+    read_line=console and matches("read")
+    scan()
+    if not take("(") { seek(pos) return 0 }
+    if read_line and take(")") {
+        invoke(get(781),0)
+        set(28,1)
+        return 1
+    }
+    j=205000
+    while j<205000+get(5)*3 {
+        p=get(j)
+        i=0
+        while (letter(get(pos+i)) or digit(get(pos+i))) and get(pos+i)==get(p+i) { i=i+1 }
+        if not letter(get(pos+i)) and not digit(get(pos+i)) and get(p+i)==95 and same(method,p+i+1) {
+            typed_call(j)
+            while take("[") { indexed_result() }
+            return 1
+        }
+        j=j+3
+    }
+    error("Unknown module function")
+}
+fn standard_module() {
+    if matches("io") or matches("file") or matches("string") { return 1 }
+    if matches("array") or matches("math") { return 2 }
+    if matches("random") { return 3 }
+    if matches("nn") { return 4 }
+    if matches("net") { return 5 }
+    if matches("mmap") { return 6 }
+    if matches("ffi") or matches("os") {
+        start=get(1)
+        scan()
+        use_system=take(".") and (matches("load") or matches("call") or matches("cmd"))
+        seek(start)
+        if use_system { return 6 }
+    }
+    if matches("os") { return 1 }
+    return 0
+}
+fn load_standard(which) {
+    if get(790+which) { return 0 }
+    set(790+which,1)
+    if which==4 { load_standard(3) }
+    if which==5 or which==6 { load_standard(1) }
+    resume=get(1)
+    start=get(22)+1
+    set(22,start)
+    if which==1 { everyday_library() }
+    if which==2 { collections_library() }
+    if which==3 { numerics_library() }
+    if which==4 { neural_library() }
+    if which==5 { network_library() }
+    if which==6 { system_library() }
+    seek(start)
+    set(780,1)
+    while get(2) { statement64() }
+    set(780,0)
+    seek(resume)
+}
+fn bundled_modules() {
+    resume=get(1)
+    while get(2) {
+        which=standard_module()
+        if matches("input") or matches("split") { which=1 }
+        if which {
+            scan()
+            if matches(".") or matches("(") { load_standard(which) }
+        } else { scan() }
+    }
+    seek(resume)
+    if get(744) { return 0 }
+    while get(2) {
+        if take("import") {
+            if matches("gui") { set(744,1) break }
+        }
+        if matches("gui") {
+            scan()
+            if matches(".") {
+                set(744,1)
+                start=get(22)+1
+                set(22,start)
+                gui_library()
+                seek(start)
+                while get(2) { statement64() }
+                break
+            }
+        } else { scan() }
+    }
+    seek(resume)
+}

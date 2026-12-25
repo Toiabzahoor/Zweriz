@@ -1,0 +1,32 @@
+# Time three kernels with the same inputs and independently visible results.
+# Check every output after stopping the timer. Sample zero warms both paths.
+fn run(a,chain) {
+    start=time.now()
+    if chain {
+        GPU { b=a+1; c=a*2; d=b+c }
+    } else {
+        GPU { b=a+1 }
+        n=len(b)
+        GPU { c=a*2 }
+        m=len(c)
+        GPU { d=b+c }
+    }
+    elapsed=time.now()-start
+    for i=0 to len(a) {
+        if b[i]!=i+1 or c[i]!=i*2 or d[i]!=i*3+1 { return -1 }
+    }
+    return elapsed*1000
+}
+a=zeros(65536)
+for i=0 to len(a) { a[i]=i }
+for sample=0 to 16 {
+    scratch {
+        if sample%2==0 { b=run(a,0) r=run(a,1) }
+        else { r=run(a,1) b=run(a,0) }
+        print(b)
+        print(r)
+    }
+}
+print(gpu.dispatches())
+print(gpu.uploads())
+print(gpu.downloads())

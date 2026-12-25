@@ -1,0 +1,32 @@
+import chess
+import search
+import gpu_search
+
+# Compare each candidate before advancing the position using the CPU move.
+board=new_board()
+weights=[0,100,320,330,500,900,20000]
+checked=0
+errors=0
+for ply=0 to 200 {
+    scratch {
+        moves=legal_moves(board)
+        scores=gpu_scores(board,moves)
+        if len(scores)!=len(moves)/4 { errors+=1 }
+        for i=0 to len(scores) {
+            scratch {
+                j=4*i
+                child=make_move(copy_board(board),moves[j],moves[j+1],moves[j+2],moves[j+3])
+                if scores[i]!=cpu_score(child,board.turn,weights) { errors+=1 }
+                checked+=1
+            }
+        }
+        actual=gpu_pick(moves,scores)
+        expected=search(board,moves)
+        if len(actual)!=4 or len(expected)!=4 { errors+=1 }
+        for k=0 to 4 { if actual[k]!=expected[k] { errors+=1 } }
+        board=make_move(board,expected[0],expected[1],expected[2],expected[3])
+    }
+}
+print(checked)
+print(errors)
+print(gpu.dispatches())

@@ -1,0 +1,56 @@
+# Native script library. Arrays store their width immediately before length.
+fn zw_slice(a,lo,hi) {
+    if lo < 0 or hi < lo or hi > len(a) { invalid_array() }
+    out=zeros(hi-lo)
+    for i=lo to hi { out[i-lo]=a[i] }
+    return out
+}
+fn zw_shift(a,dr,dc) {
+    w=columns(a)
+    h=len(a)/w
+    out=zeros(h,w)
+    for r=0 to h {
+        y=r+dr
+        if y>=0 and y<h {
+            for c=0 to w {
+                x=c+dc
+                if x>=0 and x<w { out[y,x]=a[r,c] }
+            }
+        }
+    }
+    return out
+}
+fn blend(mask,a,b) {
+    w=columns(mask)
+    n=len(mask)
+    if len(a)!=n or len(b)!=n or columns(a)!=w or columns(b)!=w { invalid_array() }
+    out=zeros(n/w,w)
+    for i=0 to n {
+        if mask[i] { out[i]=a[i] } else { out[i]=b[i] }
+    }
+    return out
+}
+fn zw_matrix(a,b,code,pair) {
+    w=columns(a)
+    n=len(a)
+    if pair {
+        if len(b)!=n or columns(b)!=w { invalid_array() }
+    }
+    out=zeros(n/w,w)
+    for i=0 to n {
+        x=a[i]
+        y=b
+        if pair { y=b[i] }
+        if code==43 { out[i]=x+y }
+        if code==45 { out[i]=x-y }
+        if code==42 { out[i]=x*y }
+        if code==47 { out[i]=x/y }
+        if code==161 { out[i]=x==y }
+        if code==133 { out[i]=x!=y }
+        if code==60 { out[i]=x<y }
+        if code==62 { out[i]=x>y }
+        if code==160 { out[i]=x<=y }
+        if code==162 { out[i]=x>=y }
+    }
+    return out
+}

@@ -1,0 +1,600 @@
+#word32
+# Zweriz 2048 - ANSI Console UI Game
+# Run:   zweriz games/2048.zw
+# Build: zweriz build games/2048.zw -o games/2048.exe
+
+fn esc() {
+    put(27)
+    put(91)
+}
+
+fn sgr(code) {
+    esc()
+    number(code)
+    put(109)
+}
+
+fn reset_color() {
+    esc()
+    put(48)
+    put(109)
+}
+
+fn fg256(c) {
+    esc()
+    emit("38;5;")
+    number(c)
+    put(109)
+}
+
+fn bg256(c) {
+    esc()
+    emit("48;5;")
+    number(c)
+    put(109)
+}
+
+fn clear_screen() {
+    esc()
+    emit("2J")
+    esc()
+    put(72)
+}
+
+fn spaces(n) {
+    i = 0
+    while i < n {
+        put(32)
+        i = i + 1
+    }
+}
+
+fn digits_count(n) {
+    if n < 0 {
+        return 1 + digits_count(-n)
+    }
+    if n < 10 {
+        return 1
+    }
+    return 1 + digits_count(n / 10)
+}
+
+fn tile_bg(v) {
+    if v == 0 { return 236 }
+    if v == 2 { return 253 }
+    if v == 4 { return 223 }
+    if v == 8 { return 215 }
+    if v == 16 { return 209 }
+    if v == 32 { return 203 }
+    if v == 64 { return 196 }
+    if v == 128 { return 221 }
+    if v == 256 { return 220 }
+    if v == 512 { return 214 }
+    if v == 1024 { return 45 }
+    if v == 2048 { return 46 }
+    return 199
+}
+
+fn tile_fg(v) {
+    if v == 0 { return 241 }
+    if v == 2 or v == 4 { return 234 }
+    if v == 128 or v == 256 or v == 512 or v == 1024 or v == 2048 { return 232 }
+    return 255
+}
+
+fn draw_tile_pad(v) {
+    bg256(tile_bg(v))
+    fg256(tile_fg(v))
+    spaces(8)
+    reset_color()
+}
+
+fn draw_tile_mid(v) {
+    bg256(tile_bg(v))
+    fg256(tile_fg(v))
+    if v == 0 {
+        emit("   .    ")
+    } else {
+        sgr(1)
+        d = digits_count(v)
+        pad = 8 - d
+        left = pad / 2
+        right = pad - left
+        spaces(left)
+        number(v)
+        spaces(right)
+    }
+    reset_color()
+}
+
+fn draw_frame_bar() {
+    fg256(240)
+    emit("  +--------+--------+--------+--------+")
+    reset_color()
+    put(10)
+}
+
+fn draw_stat_box(label, value, accent) {
+    fg256(accent)
+    sgr(1)
+    emit(label)
+    reset_color()
+    fg256(255)
+    sgr(1)
+    number(value)
+    reset_color()
+}
+
+fn draw_status(meta) {
+    st = meta[8]
+    emit("  ")
+    if st == 0 {
+        fg256(245)
+        emit("Use W/A/S/D and press Enter to slide tiles.")
+    }
+    if st == 1 {
+        fg256(214)
+        sgr(1)
+        emit("Blocked: no tiles moved in that direction.")
+    }
+    if st == 2 {
+        fg256(117)
+        emit("Undid your last move.")
+    }
+    if st == 3 {
+        fg256(114)
+        emit("New game started.")
+    }
+    if st == 4 {
+        fg256(46)
+        sgr(1)
+        emit("YOU REACHED 2048! Keep going or press R.")
+    }
+    if st == 5 {
+        fg256(203)
+        sgr(1)
+        emit("GAME OVER! Press U to undo, R to restart, Q to quit.")
+    }
+    if st == 6 {
+        fg256(214)
+        emit("Unknown key. Use W/A/S/D, U, R, or Q.")
+    }
+    if st == 7 {
+        fg256(245)
+        emit("Nothing to undo yet.")
+    }
+    reset_color()
+    put(10)
+}
+
+fn draw_board(board, meta) {
+    clear_screen()
+    put(10)
+    emit("  ")
+    bg256(220)
+    fg256(232)
+    sgr(1)
+    emit("  ZWERIZ 2048  ")
+    reset_color()
+    put(10)
+    put(10)
+
+    emit("  ")
+    draw_stat_box("SCORE: ", meta[0], 220)
+    emit("    ")
+    draw_stat_box("BEST: ", meta[1], 117)
+    emit("    ")
+    draw_stat_box("MOVES: ", meta[2], 150)
+    put(10)
+    put(10)
+
+    r = 0
+    while r < 4 {
+        draw_frame_bar()
+
+        emit("  ")
+        c = 0
+        while c < 4 {
+            fg256(240)
+            put(124)
+            reset_color()
+            draw_tile_pad(board[r * 4 + c])
+            c = c + 1
+        }
+        fg256(240)
+        put(124)
+        reset_color()
+        put(10)
+
+        emit("  ")
+        c = 0
+        while c < 4 {
+            fg256(240)
+            put(124)
+            reset_color()
+            draw_tile_mid(board[r * 4 + c])
+            c = c + 1
+        }
+        fg256(240)
+        put(124)
+        reset_color()
+        put(10)
+
+        emit("  ")
+        c = 0
+        while c < 4 {
+            fg256(240)
+            put(124)
+            reset_color()
+            draw_tile_pad(board[r * 4 + c])
+            c = c + 1
+        }
+        fg256(240)
+        put(124)
+        reset_color()
+        put(10)
+
+        r = r + 1
+    }
+    draw_frame_bar()
+    put(10)
+
+    draw_status(meta)
+    put(10)
+
+    fg256(245)
+    emit("  [W] Up  [A] Left  [S] Down  [D] Right  [U] Undo  [R] Restart  [Q] Quit")
+    reset_color()
+    put(10)
+    fg256(240)
+    emit("  Tip: chain moves on one line (e.g. wwad) + Enter")
+    reset_color()
+    put(10)
+    put(10)
+    fg256(252)
+    emit("  Move> ")
+    reset_color()
+}
+
+fn next_rand(meta) {
+    s = meta[5]
+    if s <= 0 {
+        s = 1234567
+    }
+    hi = s / 127773
+    lo = s % 127773
+    t = 16807 * lo - 2836 * hi
+    if t > 0 {
+        s = t
+    } else {
+        s = t + 2147483647
+    }
+    meta[5] = s
+    return s
+}
+
+fn copy_board(src, dst) {
+    i = 0
+    while i < 16 {
+        dst[i] = src[i]
+        i = i + 1
+    }
+}
+
+fn clear_board(board) {
+    i = 0
+    while i < 16 {
+        board[i] = 0
+        i = i + 1
+    }
+}
+
+fn spawn_tile(board, meta) {
+    empties = 0
+    i = 0
+    while i < 16 {
+        if board[i] == 0 {
+            empties = empties + 1
+        }
+        i = i + 1
+    }
+    if empties == 0 {
+        return 0
+    }
+    target = next_rand(meta) % empties
+    val = 2
+    if (next_rand(meta) % 10) == 0 {
+        val = 4
+    }
+    seen = 0
+    i = 0
+    while i < 16 {
+        if board[i] == 0 {
+            if seen == target {
+                board[i] = val
+                return 1
+            }
+            seen = seen + 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn has_won(board) {
+    i = 0
+    while i < 16 {
+        if board[i] >= 2048 {
+            return 1
+        }
+        i = i + 1
+    }
+    return 0
+}
+
+fn can_move(board) {
+    r = 0
+    while r < 4 {
+        c = 0
+        while c < 4 {
+            v = board[r * 4 + c]
+            if v == 0 {
+                return 1
+            }
+            if c < 3 and board[r * 4 + c + 1] == v {
+                return 1
+            }
+            if r < 3 and board[(r + 1) * 4 + c] == v {
+                return 1
+            }
+            c = c + 1
+        }
+        r = r + 1
+    }
+    return 0
+}
+
+fn slide_line(line, tmp, res, meta) {
+    w = 0
+    i = 0
+    while i < 4 {
+        if line[i] != 0 {
+            tmp[w] = line[i]
+            w = w + 1
+        }
+        i = i + 1
+    }
+    ri = 0
+    oi = 0
+    while ri < w {
+        if ri + 1 < w and tmp[ri] == tmp[ri + 1] {
+            v = tmp[ri] * 2
+            res[oi] = v
+            meta[0] = meta[0] + v
+            ri = ri + 2
+        } else {
+            res[oi] = tmp[ri]
+            ri = ri + 1
+        }
+        oi = oi + 1
+    }
+    while oi < 4 {
+        res[oi] = 0
+        oi = oi + 1
+    }
+    changed = 0
+    i = 0
+    while i < 4 {
+        if res[i] != line[i] {
+            changed = 1
+        }
+        line[i] = res[i]
+        i = i + 1
+    }
+    return changed
+}
+
+fn apply_move(board, prev, snap, line, tmp, res, meta, dir) {
+    copy_board(board, snap)
+    old_score = meta[0]
+    moved = 0
+
+    k = 0
+    while k < 4 {
+        if dir == 1 {
+            # Up
+            line[0] = board[k]
+            line[1] = board[4 + k]
+            line[2] = board[8 + k]
+            line[3] = board[12 + k]
+            if slide_line(line, tmp, res, meta) {
+                moved = 1
+            }
+            board[k] = line[0]
+            board[4 + k] = line[1]
+            board[8 + k] = line[2]
+            board[12 + k] = line[3]
+        }
+        if dir == 2 {
+            # Left
+            base = k * 4
+            line[0] = board[base]
+            line[1] = board[base + 1]
+            line[2] = board[base + 2]
+            line[3] = board[base + 3]
+            if slide_line(line, tmp, res, meta) {
+                moved = 1
+            }
+            board[base] = line[0]
+            board[base + 1] = line[1]
+            board[base + 2] = line[2]
+            board[base + 3] = line[3]
+        }
+        if dir == 3 {
+            # Down
+            line[0] = board[12 + k]
+            line[1] = board[8 + k]
+            line[2] = board[4 + k]
+            line[3] = board[k]
+            if slide_line(line, tmp, res, meta) {
+                moved = 1
+            }
+            board[12 + k] = line[0]
+            board[8 + k] = line[1]
+            board[4 + k] = line[2]
+            board[k] = line[3]
+        }
+        if dir == 4 {
+            # Right
+            base = k * 4
+            line[0] = board[base + 3]
+            line[1] = board[base + 2]
+            line[2] = board[base + 1]
+            line[3] = board[base]
+            if slide_line(line, tmp, res, meta) {
+                moved = 1
+            }
+            board[base + 3] = line[0]
+            board[base + 2] = line[1]
+            board[base + 1] = line[2]
+            board[base] = line[3]
+        }
+        k = k + 1
+    }
+
+    if not moved {
+        meta[0] = old_score
+        if not can_move(board) {
+            meta[8] = 5
+        } else {
+            meta[8] = 1
+        }
+        return 0
+    }
+
+    copy_board(snap, prev)
+    meta[3] = old_score
+    meta[4] = 1
+    meta[2] = meta[2] + 1
+    if meta[0] > meta[1] {
+        meta[1] = meta[0]
+    }
+    spawn_tile(board, meta)
+
+    if not meta[6] and has_won(board) {
+        meta[6] = 1
+        meta[8] = 4
+    } else {
+        if not can_move(board) {
+            meta[8] = 5
+        } else {
+            meta[8] = 0
+        }
+    }
+    return 1
+}
+
+fn new_game(board, prev, meta) {
+    clear_board(board)
+    clear_board(prev)
+    meta[0] = 0
+    meta[2] = 0
+    meta[3] = 0
+    meta[4] = 0
+    meta[6] = 0
+    meta[8] = 3
+    spawn_tile(board, meta)
+    spawn_tile(board, meta)
+}
+
+fn main() {
+    # Seed RNG from QueryPerformanceCounter before allocating arena arrays.
+    set(99, 1)
+    set(100, 120)
+    sys(13)
+    seed = get(120)
+    if seed < 0 {
+        seed = -seed
+    }
+    if seed == 0 {
+        seed = 1234567
+    }
+
+    board = zeros(16)
+    prev = zeros(16)
+    snap = zeros(16)
+    line = zeros(4)
+    tmp = zeros(4)
+    res = zeros(4)
+    meta = zeros(10)
+    meta[1] = 0
+    meta[5] = seed
+
+    new_game(board, prev, meta)
+    meta[8] = 0
+    draw_board(board, meta)
+
+    running = 1
+    while running {
+        ch = read()
+        if ch < 0 {
+            running = 0
+        } else {
+            if ch != 13 and ch != 10 and ch != 32 and ch != 9 {
+                handled = 0
+                if ch == 119 or ch == 87 {
+                    apply_move(board, prev, snap, line, tmp, res, meta, 1)
+                    handled = 1
+                }
+                if ch == 97 or ch == 65 {
+                    apply_move(board, prev, snap, line, tmp, res, meta, 2)
+                    handled = 1
+                }
+                if ch == 115 or ch == 83 {
+                    apply_move(board, prev, snap, line, tmp, res, meta, 3)
+                    handled = 1
+                }
+                if ch == 100 or ch == 68 {
+                    apply_move(board, prev, snap, line, tmp, res, meta, 4)
+                    handled = 1
+                }
+                if ch == 117 or ch == 85 {
+                    if meta[4] {
+                        copy_board(prev, board)
+                        meta[0] = meta[3]
+                        meta[2] = meta[2] - 1
+                        meta[4] = 0
+                        meta[8] = 2
+                    } else {
+                        meta[8] = 7
+                    }
+                    handled = 1
+                }
+                if ch == 114 or ch == 82 {
+                    new_game(board, prev, meta)
+                    handled = 1
+                }
+                if ch == 113 or ch == 81 {
+                    put(10)
+                    fg256(117)
+                    emit("  Thanks for playing! Final score: ")
+                    number(meta[0])
+                    emit("  Best: ")
+                    number(meta[1])
+                    reset_color()
+                    put(10)
+                    running = 0
+                    handled = 1
+                }
+                if not handled {
+                    meta[8] = 6
+                }
+                if running {
+                    draw_board(board, meta)
+                }
+            }
+        }
+    }
+}
+
+main()

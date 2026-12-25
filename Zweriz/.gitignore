@@ -1,4 +1,5 @@
 /target/
-
 /Cargo.lock
-/__pycache__/
+__pycache__/
+*.exe
+!/bootstrap/zw32.exe

@@ -1,0 +1,142 @@
+# Win32 user library. All storage offsets below follow the x64 Windows ABI.
+subsystem windows
+extern "kernel32.dll" GetModuleHandleW(ptr) -> ptr
+extern "kernel32.dll" MultiByteToWideChar(u32,u32,ptr,i32,ptr,i32) -> i32
+extern "kernel32.dll" WideCharToMultiByte(u32,u32,ptr,i32,ptr,i32,ptr,ptr) -> i32
+extern "user32.dll" RegisterClassW(ptr) -> u32
+extern "user32.dll" DefWindowProcW(ptr,ptr,ptr,ptr) -> ptr
+extern "user32.dll" PostMessageW(ptr,u32,ptr,ptr) -> i32
+extern "user32.dll" PostQuitMessage(i32) -> void
+extern "user32.dll" CreateWindowExW(u32,ptr,ptr,u32,i32,i32,i32,i32,ptr,isize,ptr,ptr) -> ptr
+extern "user32.dll" LoadCursorW(ptr,isize) -> ptr
+extern "user32.dll" ShowWindow(ptr,i32) -> i32
+extern "user32.dll" GetMessageW(ptr,ptr,u32,u32) -> i32
+extern "user32.dll" TranslateMessage(ptr) -> i32
+extern "user32.dll" DispatchMessageW(ptr) -> ptr
+extern "user32.dll" IsDialogMessageW(ptr,ptr) -> i32
+extern "user32.dll" SendMessageW(ptr,u32,ptr,isize) -> ptr
+extern "user32.dll" SetWindowTextW(ptr,ptr) -> i32
+extern "user32.dll" GetWindowTextW(ptr,ptr,i32) -> i32
+extern "user32.dll" DestroyWindow(ptr) -> i32
+extern "user32.dll" AdjustWindowRectEx(ptr,u32,i32,u32) -> i32
+extern "user32.dll" SetFocus(ptr) -> ptr
+extern "user32.dll" EnableWindow(ptr,i32) -> i32
+extern "user32.dll" IsChild(ptr,ptr) -> i32
+extern "gdi32.dll" CreateFontW(i32,i32,i32,i32,i32,u32,u32,u32,u32,u32,u32,u32,u32,ptr) -> ptr
+extern "gdi32.dll" DeleteObject(ptr) -> i32
+
+fn guiState() -> buffer { return mem.static(48) }
+fn guiParent() -> ptr { return mem.loadPtr(guiState(),0) }
+fn guiWide(s: str) -> ptr {
+    src=ffi.utf8(s)
+    dst=mem.alloc(8192)
+    if MultiByteToWideChar(65001,8,ffi.ptr(src),-1,ffi.ptr(dst),4096)==0 { fail(1) }
+    return ffi.ptr(dst)
+}
+fn guiChild(id) -> ptr {
+    child=ffi.ptr(id)
+    if not IsChild(guiParent(),child) { fail(1) }
+    return child
+}
+fn guiProc(hwnd: ptr,message: ptr,w: ptr,l: ptr) -> ptr {
+    msg=ffi.number(message)
+    if msg==2 {
+        PostQuitMessage(0)
+        return ffi.ptr(0)
+    }
+    if msg==273 and ffi.number(l)!=0 and ffi.number(w)<65536 {
+        PostMessageW(hwnd,32769,w,l)
+        return ffi.ptr(0)
+    }
+    return DefWindowProcW(hwnd,message,w,l)
+}
+fn guiFont(height,weight) -> ptr {
+    return CreateFontW(height,0,0,0,weight,0,0,0,1,0,0,5,0,guiWide("Segoe UI"))
+}
+fn gui_window(title: str,width: f64,height: f64) {
+    state=guiState()
+    if ffi.number(guiParent())!=0 { fail(1) }
+    null=ffi.ptr(0)
+    instance=GetModuleHandleW(null)
+    mem.storePtr(state,8,instance)
+    mem.storePtr(state,16,guiFont(-17,400))
+    mem.storePtr(state,24,guiFont(-27,600))
+    className=guiWide("ZwerizWindow")
+    wc=mem.alloc(72)
+    mem.storePtr(wc,8,ffi.callback(guiProc))
+    mem.storePtr(wc,24,instance)
+    mem.storePtr(wc,40,LoadCursorW(null,32512))
+    mem.storePtr(wc,48,ffi.ptr(16))
+    mem.storePtr(wc,64,className)
+    if not RegisterClassW(ffi.ptr(wc)) { fail(1) }
+    rect=mem.alloc(16)
+    mem.store32(rect,8,width)
+    mem.store32(rect,12,height)
+    style=13565952
+    if not AdjustWindowRectEx(ffi.ptr(rect),style,0,0) { fail(1) }
+    w=mem.load32(rect,8)-mem.load32(rect,0)+4294967296
+    h=mem.load32(rect,12)-mem.load32(rect,4)+4294967296
+    hwnd=CreateWindowExW(0,className,guiWide(title),style,-2147483648,-2147483648,w,h,null,0,instance,null)
+    if not ffi.number(hwnd) { fail(1) }
+    mem.storePtr(state,0,hwnd)
+    return ffi.number(hwnd)
+}
+fn guiControl(kind: str,s: str,x,y,w,h,style,ex,font) {
+    state=guiState()
+    id=mem.load32(state,32)+1
+    mem.store32(state,32,id)
+    scratch {
+        child=CreateWindowExW(ex,guiWide(kind),guiWide(s),style,x,y,w,h,guiParent(),id,mem.loadPtr(state,8),ffi.ptr(0))
+        if not ffi.number(child) { fail(1) }
+        SendMessageW(child,48,mem.loadPtr(state,font),1)
+    }
+    return ffi.number(child)
+}
+fn gui_label(s: str,x: f64,y: f64,w: f64,h: f64) {
+    return guiControl("STATIC",s,x,y,w,h,1342177408,0,16)
+}
+fn gui_heading(s: str,x: f64,y: f64,w: f64,h: f64) {
+    return guiControl("STATIC",s,x,y,w,h,1342177408,0,24)
+}
+fn gui_button(s: str,x: f64,y: f64,w: f64,h: f64) {
+    return guiControl("BUTTON",s,x,y,w,h,1342242816,0,16)
+}
+fn gui_input(s: str,x: f64,y: f64,w: f64,h: f64) {
+    return guiControl("EDIT",s,x,y,w,h,1342242944,512,16)
+}
+fn gui_next() {
+    state=guiState()
+    hwnd=guiParent()
+    if not mem.load32(state,36) {
+        mem.store32(state,36,1)
+        ShowWindow(hwnd,5)
+    }
+    msg=mem.static(48)
+    p=ffi.ptr(msg)
+    while true {
+        ok=GetMessageW(p,ffi.ptr(0),0,0)
+        if ok<0 { fail(1) }
+        if ok==0 { return 0 }
+        if mem.load32(msg,8)==32769 { return ffi.number(mem.loadPtr(msg,24)) }
+        if not IsDialogMessageW(hwnd,p) {
+            TranslateMessage(p)
+            DispatchMessageW(p)
+        }
+    }
+}
+fn gui_text(id: f64) -> str {
+    wide=mem.static(8192)
+    bytes=mem.static(4096)
+    GetWindowTextW(guiChild(id),ffi.ptr(wide),4096)
+    if not WideCharToMultiByte(65001,0,ffi.ptr(wide),-1,ffi.ptr(bytes),4096,ffi.ptr(0),ffi.ptr(0)) { fail(1) }
+    return ffi.string(bytes)
+}
+fn gui_setText(id: f64,s: str) {
+    scratch { SetWindowTextW(guiChild(id),guiWide(s)) }
+}
+fn gui_title(s: str) {
+    scratch { SetWindowTextW(guiParent(),guiWide(s)) }
+}
+fn gui_focus(id: f64) { SetFocus(guiChild(id)) }
+fn gui_enable(id: f64,flag: f64) { EnableWindow(guiChild(id),flag) }
+fn gui_close() { DestroyWindow(guiParent()) }

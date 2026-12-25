@@ -1,0 +1,36 @@
+# Run with zweriz test benchmarks/gpu-tests.zw.
+fn test_fractional_reductions() {
+    a=zeros(8193)
+    b=zeros(8193)
+    expected=0
+    product=0
+    for i=0 to len(a) {
+        a[i]=(i%13+1)/13
+        b[i]=(i%17+1)/17
+        expected+=a[i]
+        product+=a[i]*b[i]
+    }
+    GPU { s=sum(a) d=dot(a,b) low=min(a) high=max(a) }
+    assert(abs(s-expected)<expected*0.00001)
+    assert(abs(d-product)<product*0.00001)
+    assert(abs(low-1/13)<0.000001)
+    assert(high==1)
+}
+
+fn test_matrix_rows() {
+    m=zeros(13,19)
+    before=gpu.work_items()
+    GPU { for row=0 to 13 { for col=0 to 19 { m[row,col]=row+col } } }
+    assert(gpu.work_items()-before==247)
+    GPU { rows=row_sum(m) }
+    assert(len(rows)==13)
+    for i=0 to 13 { assert(rows[i]==19*i+171) }
+}
+
+fn test_empty_input() {
+    a=zeros(0)
+    before=gpu.dispatches()
+    GPU { s=sum(a) d=dot(a,a) }
+    assert(s==0 and d==0)
+    assert(gpu.dispatches()==before)
+}

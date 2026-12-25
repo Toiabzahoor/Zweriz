@@ -1,0 +1,49 @@
+# First iteration warms both paths. Compare identical work in alternating order.
+fn steps(n) {
+    count=0
+    while n>1 {
+        if n%2==0 { n=n/2 }
+        else { n=n*3+1 }
+        count+=1
+    }
+    return count
+}
+fn batch(n) {
+    total=0
+    for k=0 to 16 { total+=steps(n+k) }
+    return total
+}
+fn host(a) {
+    total=0
+    for i=0 to 8192 { total+=steps(a[i]) }
+    return total
+}
+fn serial(a) {
+    start=time.now()
+    GPU { b=batch(a) }
+    check=host(a)
+    elapsed=time.now()-start
+    if check!=490536 or sum(b)!=63405440 { return -1 }
+    return elapsed*1000
+}
+fn overlap(a) {
+    start=time.now()
+    GPU async { b=batch(a) }
+    check=host(a)
+    gpu.wait()
+    elapsed=time.now()-start
+    if check!=490536 or sum(b)!=63405440 { return -1 }
+    return elapsed*1000
+}
+a=zeros(65536)
+for i=0 to len(a) { a[i]=i%1024+1 }
+for sample=0 to 10 {
+    scratch {
+        if sample%2==0 { s=serial(a) p=overlap(a) }
+        else { p=overlap(a) s=serial(a) }
+        print(s)
+        print(p)
+    }
+}
+print(gpu.builds())
+print(gpu.dispatches())

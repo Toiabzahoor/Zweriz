@@ -1,0 +1,4 @@
+# Keep bootstrap inputs byte-identical across Windows and Unix checkouts.
+*.zw -text
+*.seed -text
+/bootstrap/zw32.exe binary

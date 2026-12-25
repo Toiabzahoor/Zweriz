@@ -1,0 +1,49 @@
+# Compare the same function on one native CPU thread and the integrated GPU.
+fn steps(n) {
+    count=0
+    while n>1 {
+        if n%2==0 { n=n/2 }
+        else { n=n*3+1 }
+        count+=1
+    }
+    return count
+}
+
+fn batch(n) {
+    total=0
+    for k=0 to 16 { total+=steps(n+k) }
+    return total
+}
+
+fn measure(size,heavy) {
+    a=zeros(size)
+    for i=0 to size { a[i]=i%1024+1 }
+    for sample=0 to 8 {
+        scratch {
+            start=time.now()
+            cpu=zeros(size)
+            if heavy {
+                for i=0 to size { cpu[i]=batch(a[i]) }
+            } else {
+                for i=0 to size { cpu[i]=steps(a[i]) }
+            }
+            cpu_ms=(time.now()-start)*1000
+            start=time.now()
+            if heavy { GPU { out=batch(a) } }
+            else { GPU { out=steps(a) } }
+            gpu_ms=(time.now()-start)*1000
+            mismatches=0
+            for j=0 to size {
+                if cpu[j]!=out[j] { mismatches+=1 }
+            }
+            print(cpu_ms)
+            print(gpu_ms)
+            print(mismatches)
+            print(sum(out))
+        }
+    }
+}
+print(gpu.name())
+measure(1024,0)
+measure(65536,0)
+measure(65536,1)

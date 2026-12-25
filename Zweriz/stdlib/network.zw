@@ -1,0 +1,178 @@
+# Windows network functions.
+extern "winhttp.dll" zw_WinHttpOpen(ptr,u32,ptr,ptr,u32) -> ptr
+extern "winhttp.dll" zw_WinHttpSetTimeouts(ptr,i32,i32,i32,i32) -> i32
+extern "winhttp.dll" zw_WinHttpConnect(ptr,ptr,u32,u32) -> ptr
+extern "winhttp.dll" zw_WinHttpOpenRequest(ptr,ptr,ptr,ptr,ptr,ptr,u32) -> ptr
+extern "winhttp.dll" zw_WinHttpSendRequest(ptr,ptr,u32,ptr,u32,u32,isize) -> i32
+extern "winhttp.dll" zw_WinHttpReceiveResponse(ptr,ptr) -> i32
+extern "winhttp.dll" zw_WinHttpQueryHeaders(ptr,u32,ptr,ptr,ptr,ptr) -> i32
+extern "winhttp.dll" zw_WinHttpReadData(ptr,ptr,u32,ptr) -> i32
+extern "winhttp.dll" zw_WinHttpCloseHandle(ptr) -> i32
+extern "ws2_32.dll" zw_WSAStartup(u32,ptr) -> i32
+extern "ws2_32.dll" zw_WSACleanup() -> i32
+extern "ws2_32.dll" zw_getaddrinfo(ptr,ptr,ptr,ptr) -> i32
+extern "ws2_32.dll" zw_freeaddrinfo(ptr) -> void
+extern "ws2_32.dll" zw_socket(i32,i32,i32) -> ptr
+extern "ws2_32.dll" zw_connect(ptr,ptr,i32) -> i32
+extern "ws2_32.dll" zw_bind(ptr,ptr,i32) -> i32
+extern "ws2_32.dll" zw_listen(ptr,i32) -> i32
+extern "ws2_32.dll" zw_accept(ptr,ptr,ptr) -> ptr
+extern "ws2_32.dll" zw_send(ptr,ptr,i32,i32) -> i32
+extern "ws2_32.dll" zw_recv(ptr,ptr,i32,i32) -> i32
+extern "ws2_32.dll" zw_setsockopt(ptr,i32,i32,ptr,i32) -> i32
+extern "ws2_32.dll" zw_closesocket(ptr) -> i32
+extern "kernel32.dll" zw_RtlMoveMemory(ptr,ptr,isize) -> void
+fn zwNetState() -> buffer { return mem.static(8) }
+fn net_status() { return mem.load32(zwNetState(),0) }
+fn net_ok() { return mem.load32(zwNetState(),4)!=0 }
+fn zwNetReset() {
+    mem.store32(zwNetState(),0,0)
+    mem.store32(zwNetState(),4,0)
+}
+fn zwNetText(buf: buffer,n) -> str {
+    if n>=4096 { return "" }
+    for i=0 to n { if mem.load8(buf,i)==0 { return "" } }
+    if n and not zw_MultiByteToWideChar(65001,8,ffi.ptr(buf),n,ffi.ptr(0),0) { return "" }
+    mem.store32(zwNetState(),4,1)
+    return ffi.string(buf)
+}
+fn zwPort(s: str) {
+    b=ffi.utf8(s)
+    if mem.size(b)>6 { return 0 }
+    port=0
+    for i=0 to mem.size(b)-1 {
+        c=mem.load8(b,i)
+        if c<48 or c>57 { return 0 }
+        port=port*10+c-48
+    }
+    if port>65535 { return 0 }
+    return port
+}
+fn zwHttpBody(req: ptr,post,body: str) -> str {
+    null=ffi.ptr(0)
+    data=ffi.utf8(body)
+    size=mem.size(data)-1
+    header=null
+    if post { header=ffi.ptr(zwWide("Content-Type: application/x-www-form-urlencoded")) }
+    if not zw_WinHttpSendRequest(req,header,-post,ffi.ptr(data),size,size,0) { return "" }
+    if not zw_WinHttpReceiveResponse(req,null) { return "" }
+    count=mem.alloc(4)
+    mem.store32(count,0,4)
+    if not zw_WinHttpQueryHeaders(req,536870931,null,ffi.ptr(zwNetState()),ffi.ptr(count),null) { return "" }
+    buf=mem.alloc(4096)
+    n=0
+    while n<4096 {
+        dst=ffi.ptr(ffi.number(ffi.ptr(buf))+n)
+        if not zw_WinHttpReadData(req,dst,4096-n,ffi.ptr(count)) { return "" }
+        got=mem.load32(count,0)
+        if got==0 { return zwNetText(buf,n) }
+        n+=got
+    }
+    return ""
+}
+fn zwHttp(url: str,verb: str,body: str) -> str {
+    zwNetReset()
+    b=ffi.utf8(url)
+    n=mem.size(b)-1
+    secure=0
+    port=80
+    start=7
+    if string.find(url,"https://")==0 { start=8 secure=8388608 port=443 }
+    else { if string.find(url,"http://")!=0 { return "" } }
+    i=start
+    while i<n {
+        c=mem.load8(b,i)
+        if c==47 or c==63 { break }
+        if c==64 or c==35 or c<=32 { return "" }
+        i+=1
+    }
+    authority=split(zwPart(b,start,i),":")
+    host=authority[0]
+    if host=="" or len(authority)>2 { return "" }
+    if len(authority)==2 { port=zwPort(authority[1]) }
+    if port==0 { return "" }
+    path=zwPart(b,i,n)
+    if path=="" or mem.load8(b,i)==63 { path="/"+path }
+    null=ffi.ptr(0)
+    session=zw_WinHttpOpen(ffi.ptr(zwWide("Zweriz")),0,null,null,0)
+    if not ffi.number(session) { return "" }
+    result=""
+    zw_WinHttpSetTimeouts(session,5000,5000,10000,10000)
+    conn=zw_WinHttpConnect(session,ffi.ptr(zwWide(host)),port,0)
+    if ffi.number(conn) {
+        req=zw_WinHttpOpenRequest(conn,ffi.ptr(zwWide(verb)),ffi.ptr(zwWide(path)),null,null,null,secure)
+        if ffi.number(req) {
+            result=zwHttpBody(req,verb=="POST",body)
+            zw_WinHttpCloseHandle(req)
+        }
+        zw_WinHttpCloseHandle(conn)
+    }
+    zw_WinHttpCloseHandle(session)
+    return result
+}
+fn net_http_get(url: str) -> str { return zwHttp(url,"GET","") }
+fn net_http_post(url: str,body: str) -> str { return zwHttp(url,"POST",body) }
+fn zwTransfer(sock: ptr,receive,data: str) -> str {
+    ms=mem.alloc(4)
+    mem.store32(ms,0,10000)
+    zw_setsockopt(sock,65535,4101,ffi.ptr(ms),4)
+    zw_setsockopt(sock,65535,4102,ffi.ptr(ms),4)
+    buf=ffi.utf8(data)
+    if receive { buf=mem.alloc(4096) }
+    n=0
+    limit=mem.size(buf)-1+receive
+    while n<limit {
+        p=ffi.ptr(ffi.number(ffi.ptr(buf))+n)
+        if receive {
+            got=zw_recv(sock,p,limit-n,0)
+            if got==0 { return zwNetText(buf,n) }
+        } else { got=zw_send(sock,p,limit-n,0) }
+        if got<=0 { return "" }
+        n+=got
+    }
+    if not receive { mem.store32(zwNetState(),4,1) }
+    return ""
+}
+fn zwTcp(addr: str,receive,data: str) -> str {
+    zwNetReset()
+    parts=split(addr,":")
+    if len(parts)!=2 or parts[0]=="" or zwPort(parts[1])==0 { return "" }
+    if zw_WSAStartup(514,ffi.ptr(mem.alloc(512)))!=0 { return "" }
+    null=ffi.ptr(0)
+    hints=mem.alloc(48)
+    mem.store32(hints,4,2)
+    mem.store32(hints,8,1)
+    mem.store32(hints,12,6)
+    first=mem.alloc(8)
+    result=""
+    if zw_getaddrinfo(ffi.ptr(ffi.utf8(parts[0])),ffi.ptr(ffi.utf8(parts[1])),ffi.ptr(hints),ffi.ptr(first))==0 {
+        # Windows x64 ADDRINFOA. Copy the system-owned record before use.
+        info=mem.alloc(48)
+        zw_RtlMoveMemory(ffi.ptr(info),mem.loadPtr(first,0),48)
+        address=mem.loadPtr(info,32)
+        size=mem.load32(info,16)
+        sock=zw_socket(2,1,6)
+        if ffi.number(sock)!=-1 {
+            if receive {
+                if zw_bind(sock,address,size)==0 and zw_listen(sock,1)==0 {
+                    peer=zw_accept(sock,null,null)
+                    if ffi.number(peer)!=-1 {
+                        result=zwTransfer(peer,1,data)
+                        zw_closesocket(peer)
+                    }
+                }
+            } else {
+                if zw_connect(sock,address,size)==0 { result=zwTransfer(sock,0,data) }
+            }
+            zw_closesocket(sock)
+        }
+        zw_freeaddrinfo(mem.loadPtr(first,0))
+    }
+    zw_WSACleanup()
+    return result
+}
+fn net_tcp_listen(addr: str) -> str { return zwTcp(addr,1,"") }
+fn net_tcp_send(addr: str,data: str) {
+    zwTcp(addr,0,data)
+    return net_ok()
+}

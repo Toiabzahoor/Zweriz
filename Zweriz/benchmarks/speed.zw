@@ -1,0 +1,23 @@
+fn scalar(x) {
+    for i = 0 to 20000 {
+        x = x * 0.999999 + 0.125
+    }
+    return x
+}
+data = ones(65536)
+data[13] = 3
+batches = 1024
+for sample = 0 to 8 {
+    start = time.now()
+    checksum = 0
+    for k = 0 to batches { checksum += scalar(1) }
+    elapsed = (time.now() - start) / batches
+    print(elapsed)
+    print(checksum / batches)
+    start = time.now()
+    total = 0
+    for j = 0 to 128 { total += sum(data) }
+    elapsed = time.now() - start
+    print(elapsed)
+    print(total)
+}

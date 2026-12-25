@@ -40,8 +40,9 @@ board = new_board()
 draw_board(board)
 
 for ply = 0 to 200 {
-    if ply < 200.0 {
-        print("\n----------------------------------------")
+    scratch {
+        print("")
+        print("----------------------------------------")
         if board.turn == 0.0 {
             print("Ply " + ply + " - WHITE is thinking...")
         } else {

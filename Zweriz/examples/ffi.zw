@@ -1,0 +1,9 @@
+extern "kernel32.dll" GetCurrentProcessId() -> u32
+extern "kernel32.dll" GetSystemTimeAsFileTime(ptr) -> void
+extern "ucrtbase.dll" floor(f64) -> f64
+print(GetCurrentProcessId())
+stamp=mem.alloc(8)
+GetSystemTimeAsFileTime(ffi.ptr(stamp))
+print(mem.load32(stamp,4)>0)
+print(floor(-1.25))
+print(ffi.string(ffi.utf8("Hello, 世界")))

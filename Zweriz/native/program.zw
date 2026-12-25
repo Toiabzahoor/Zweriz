@@ -1,0 +1,820 @@
+# Native Windows script front end. Expressions use RAX and stack temporaries.
+fn seek(p) { set(0,p) scan() }
+fn local_id(pos) {
+    i=0
+    while i<get(3) {
+        if same(pos,get(200000+i)) { return i }
+        i=i+1
+    }
+    return -1
+}
+fn displacement(id) {
+    if id<get(7) { return 8*(get(7)-id+1) }
+    return -8*(id-get(7)+1)
+}
+fn variable(pos) {
+    id=local_id(pos)
+    if id<0 {
+        id=get(3)
+        if id>=400 { error("Too many locals") }
+        set(200000+id,pos)
+        set(201000+id,0)
+        set(1780000+get(49)*400+id,0)
+        set(3,id+1)
+    }
+    return id
+}
+fn load_local(id) {
+    if get(731)==id+1 { error("Use gpu.wait() before accessing the pending result") }
+    op("488b85") dword(displacement(id)) set(28,get(201000+id))
+    if get(737) {
+        i=0
+        while i<get(66) {
+            if id==get(1340000+i) and get(1340020+i) {
+                op("498d4486044a8b04e0")
+                set(28,0)
+                return 0
+            }
+            i=i+1
+        }
+    }
+}
+fn store_local(id) {
+    if get(731)==id+1 { error("Wait before replacing pending GPU output") }
+    op("488985") dword(displacement(id))
+}
+fn field(pos) {
+    i=0
+    while i<get(46) {
+        if same(pos,get(202000+i)) { return i }
+        i=i+1
+    }
+    if i>=255 { error("Too many properties") }
+    set(202000+i,pos)
+    set(46,i+1)
+    return i
+}
+fn property(id) { op("498b8486") dword(4+id*8) }
+fn put_property(id) { op("594989848e") dword(4+id*8) }
+fn named(pos) {
+    id=local_id(pos)
+    if id>=0 { load_local(id) return 0 }
+    if get(47) {
+        op("488b85")
+        dword(8*(get(7)+2))
+        if matches("self") { property(1) return 0 }
+        i=0
+        while i<get(48) {
+            if same(pos,get(203000+i)) { property(i+1) return 0 }
+            i=i+1
+        }
+    }
+    location(pos)
+    emit("Unknown variable ")
+    while letter(get(pos)) or digit(get(pos)) { put(get(pos)) pos=pos+1 }
+    put(10)
+    fail(0)
+}
+fn args(proc) {
+    count=0
+    if not matches(")") {
+        while true {
+            pos=get(1)
+            expression(1)
+            check_argument(proc,count,pos,get(28))
+            byte(80)
+            count=count+1
+            if not take(",") { break }
+        }
+    }
+    need(")")
+    set(28,0)
+    return count
+}
+fn indirect() {
+    byte(80)
+    n=args(0)
+    op("488b8424")
+    dword(8*n)
+    op("418b4486044c01f8ffd04881c4")
+    dword(8*n+8)
+}
+fn module_call() {
+    module=get(1)
+    clock=matches("time")
+    arrays=matches("array")
+    threads=matches("thread")
+    scan()
+    if clock and take("(") { need(")") clock_value() return 0 }
+    need(".")
+    method=get(1)
+    spawn_call=matches("spawn")
+    now=matches("now")
+    maximum=matches("max")
+    shift=matches("shift2d")
+    clone=matches("clone")
+    if not clock and not threads and not maximum and not matches("min") and not shift and not clone {
+        seek(module)
+        if qualified_call(module) { return 0 }
+        error("Expected a library call")
+    }
+    scan()
+    need("(")
+    if threads {
+        if spawn_call { spawn() } else { join_thread() }
+        return 0
+    }
+    n=args(0)
+    if arrays and clone and n==1 {
+        op("6a00488b442408418b0486")
+        real()
+        byte(80)
+        invoke(get(60),3)
+        set(28,3)
+        return 0
+    }
+    if shift and n==3 { invoke(get(61),3) set(28,5) return 0 }
+    if clock {
+        if now and n==0 { clock_value() return 0 }
+        if n!=1 { fail(method) }
+        byte(88)
+        xval()
+        iconst(1000)
+        op("f20f2ac8f20f59c1f20f2cc8")
+        io_frame()
+        external(15)
+        op("c931c0")
+        return 0
+    }
+    if n!=2 { fail(method) }
+    op("5866480f6ec858")
+    xval()
+    if maximum { op("f20f5fc1") } else { op("f20f5dc1") }
+    rval()
+}
+fn atom64() {
+    set(28,0)
+    if take("-") { atom64() op("480fbaf83f") return 0 }
+    if take("not") { atom64() logical() testvalue() op("0f94c00fb6c0") real() return 0 }
+    if take("true") { fconst(1) set(28,2) return 0 }
+    if take("false") { fconst(0) set(28,2) return 0 }
+    if take("(") { expression(1) need(")") return 0 }
+    if get(2)==2 { decimal() return 0 }
+    if get(2)==34 { quoted(get(1)+1,get(0)-1) scan() set(28,1) return 0 }
+    if matches("f") and peek()==34 { scan() interpolate() set(28,1) return 0 }
+    if take("[") {
+        byte(184)
+        length=hole()
+        op("506a00")
+        invoke(get(43),2)
+        i=0
+        while not take("]") {
+            byte(80)
+            expression(1)
+            put_property(i)
+            op("89c8")
+            i=i+1
+            if not take(",") { need("]") break }
+        }
+        patch(length,i)
+        set(28,3)
+        while take("[") { if not array_ref() { op("498b0486") set(28,0) } }
+        return 0
+    }
+    if take("{") {
+        new_array(256)
+        while not take("}") {
+            if get(2)!=34 { fail(get(1)) }
+            id=field(get(1)+1)
+            scan()
+            need(":")
+            byte(80)
+            expression(1)
+            put_property(id)
+            op("89c8")
+            if not take(",") { need("}") break }
+        }
+        set(28,4)
+        return 0
+    }
+    if get(2)!=1 { error("Expected expression") }
+    if matches("ffi") and standard_module()==6 {
+        if qualified_call(get(1)) { return 0 }
+    }
+    if take("ffi") { abi_call() return 0 }
+    if take("gpu") { gpu_call() return 0 }
+    if take("mem") { memory_call() return 0 }
+    if matches("time") or matches("math") or matches("thread") or matches("array") { module_call() return 0 }
+    pos=get(1)
+    if local_id(pos)<0 and not matches("self") {
+        if qualified_call(pos) { return 0 }
+        scan()
+        if take("(") {
+            proc=find_proc(pos)
+            if proc and get(1740000+(proc-205000)/3) { typed_call(proc) return 0 }
+            count=args(proc)
+            builtin(pos,count)
+            while take("[") { indexed_result() }
+            return 0
+        }
+        seek(pos)
+    }
+    named(pos)
+    scan()
+    while true {
+        if take("(") { indirect() }
+        else {
+            if take(".") { property(field(get(1))) scan() set(28,0) }
+            else {
+                if take("[") {
+                    indexed_result()
+                }
+                else { break }
+            }
+        }
+    }
+}
+# Contextual words keep calls such as say(x) and assignments such as end=1.
+fn phrase(s) {
+    if not matches(s) { return 0 }
+    p=get(1)
+    scan()
+    ok=get(2)==1 or get(2)==2 or get(2)==34 or matches("-")
+    if matches("-") { scan() ok=not matches("=") }
+    seek(p)
+    return ok
+}
+fn comparison_rank() {
+    if not phrase("is") { return rank() }
+    p=get(1)
+    scan()
+    ordered=matches("at") or matches("less") or matches("greater")
+    seek(p)
+    return 3+ordered
+}
+fn expression(minimum) {
+    if lower_expression(minimum,0) { return 0 }
+    first_atom(minimum)
+    level=comparison_rank()
+    while level>=minimum {
+        token=get(2)
+        wide=get(0)-get(1)==2
+        if take("is") {
+            token=61
+            if take("not") { token=33 }
+            else {
+                if take("at") {
+                    if take("least") { token=62 }
+                    else {
+                        if not take("most") { error("Expected least or most after is at") }
+                        token=60
+                    }
+                } else {
+                    if matches("greater") or matches("less") {
+                        token=60+2*matches("greater")
+                        scan()
+                        if not take("than") { error("Expected than after greater or less") }
+                        wide=0
+                    }
+                }
+            }
+        } else { scan() }
+        if level<=2 {
+            logical()
+            testvalue()
+            skip=branch(132+(level==1))
+            expression(level+1)
+            logical()
+            here(skip)
+        } else {
+            left=get(28)
+            byte(80)
+            expression(level+1)
+            combine(token,wide,left)
+        }
+        level=comparison_rank()
+    }
+}
+fn suite() {
+    if take("do") { body(1) } else { need("{") body(0) }
+}
+# Mode 2 leaves else for the conditional to consume.
+fn body(mode) {
+    set(733,get(733)+1)
+    dead=0
+    while 1 {
+        if mode {
+            if mode==2 and matches("else") { break }
+            if take("end") { break }
+            if not get(2) or matches("}") { error("Expected end") }
+        } else { if take("}") { break } }
+        exits=matches("return") or matches("continue") or matches("break")
+        start=pc()
+        calls=get(6)
+        defs=get(5)
+        handler=get(51)
+        before_modules=get(743)
+        statement64()
+        # Keep semantic checks and any code referenced by later fixups.
+        if dead and calls==get(6) and defs==get(5) and handler==get(51) and before_modules==get(743) { set(4,start) }
+        if exits and not get(64) and not get(776) { dead=1 }
+    }
+    if get(731) and get(734)==get(733) { await_gpu() }
+    set(733,get(733)-1)
+}
+fn repeat64() {
+    old=get(8)
+    prev=get(9)
+    expression(1)
+    if get(28)!=0 { error("Expected numeric repeat count") }
+    if not take("times") { error("Expected times after repeat count") }
+    # Evaluate once, truncate to a signed count and skip nonpositive counts.
+    xval()
+    op("f2480f2cc0504885c07f05")
+    set(9,jump())
+    first=jump()
+    set(8,pc())
+    op("48ff0c24")
+    done=branch(132)
+    here(first)
+    body(1)
+    back=jump()
+    link(back,get(8))
+    here(done)
+    here(get(9))
+    op("4883c408")
+    set(8,old)
+    set(9,prev)
+}
+fn loop64(isfor) {
+    old=get(8)
+    prev=get(9)
+    each=0
+    if isfor {
+        if matches("each") {
+            start=get(1)
+            scan()
+            if matches("in") or get(2)!=1 { seek(start) }
+        }
+        id=variable(get(1))
+        scan()
+        if not get(64) and not get(770) {
+            saved=get(1)
+            if scalar_loop(id) { return 0 }
+            seek(saved)
+        }
+        each=take("in")
+        if each { expression(1) set(201000+id,get(28)==9) op("506a00") }
+        else {
+            need("=")
+            expression(1)
+            store_local(id)
+            need("to")
+            expression(1)
+            byte(80)
+        }
+        first=jump()
+        set(8,pc())
+        if each { op("ff0424") }
+        else {
+            fconst(1)
+            op("f20f5885")
+            dword(displacement(id))
+            op("f20f1185")
+            dword(displacement(id))
+        }
+        here(first)
+        if each { op("8b4c24088b0424413b048e7c05e9") }
+        else {
+            op("f20f100424660f2e85")
+            dword(displacement(id))
+            op("7705e9")
+        }
+        set(9,hole())
+    } else {
+        set(8,pc())
+        set(9,branch_false())
+    }
+    if each { op("8d0c41498b448e04") store_local(id) }
+    suite()
+    back=jump()
+    link(back,get(8))
+    here(get(9))
+    if isfor { op("4883c4") byte(8+8*each) }
+    set(8,old)
+    set(9,prev)
+}
+fn annotation() {
+    if take("f64") { return 0 }
+    if take("str") { return 1 }
+    if take("bool") { return 2 }
+    if take("array") { return 3 }
+    if take("strings") { return 9 }
+    if take("matrix") { return 5 }
+    if take("buffer") { return 6 }
+    if take("ptr") { return 8 }
+    error("Unknown type")
+}
+# Return types are stored as kind+1. Zero means unseen, -1 means mixed.
+fn note_return() {
+    if get(49) and get(1781200+get(49)) {
+        require_kind(get(1),get(1781200+get(49))-1,get(28))
+    }
+    if get(49)!=1 { return 0 }
+    kind=get(28)+1
+    if not get(750) { set(750,kind) }
+    else { if get(750)!=kind { set(750,-1) } }
+}
+fn definition64(isclass) {
+    if get(2)!=1 or get(47) { error("Invalid function declaration") }
+    pos=get(1)
+    string_list=get(780) and (matches("split") or matches("string_split"))
+    if matches("zw_slice") { set(60,pc()+5) }
+    if matches("zw_shift") { set(61,pc()+5) }
+    if matches("zw_matrix") { set(62,pc()+5) }
+    if get(780) and matches("zwReadLine") { set(781,pc()+5) }
+    if get(780) and matches("zwBinary") { set(786,pc()+5) }
+    if get(780) and matches("zwPrune") { set(787,pc()+5) }
+    scan()
+    skip=jump()
+    address=pc()
+    saved=1300000+get(49)*1000
+    locals=get(3)
+    arity=get(7)
+    klass=get(50)
+    i=0
+    while i<locals {
+        set(saved+i,get(200000+i))
+        set(saved+400+i,get(201000+i))
+        set(203000+i,get(200000+i))
+        i=i+1
+    }
+    set(48,locals)
+    set(47,get(49))
+    set(49,get(49)+1)
+    set(50,isclass)
+    set(3,0)
+    set(7,0)
+    result_type=0
+    annotated=0
+    if not isclass {
+        need("(")
+        while not take(")") {
+            param=variable(get(1))
+            scan()
+            type=7
+            if take(":") { type=annotation() }
+            set(1350000+get(49)*400+param,type)
+            if type!=7 {
+                set(201000+param,type)
+                set(1780000+get(49)*400+param,type+1)
+            }
+            if not take(",") { need(")") break }
+        }
+        if take("-") { need(">") result_type=annotation() annotated=1 }
+    }
+    set(7,get(3))
+    set(1781200+get(49),annotated*(result_type+1))
+    if not get(47) {
+        set(750,0)
+        j=205000+3*get(5)
+        if j>=209995 { fail(pos) }
+        set(j,pos)
+        if get(760) and not isclass { set(1342200+get(5),1) }
+        set(j+1,address)
+        set(j+2,get(7))
+        set(1370000+j-205000,result_type)
+        k=0
+        while k<get(7) {
+            if k<64 { set(1620000+64*get(5)+k,get(1350000+get(49)*400+k)) }
+            k=k+1
+        }
+        if not isclass and matches("{") { record_leaf(j) }
+        set(5,get(5)+1)
+    }
+    size=frame()
+    if isclass {
+        variable(pos)
+        new_array(256)
+        store_local(0)
+    }
+    suite()
+    if get(49)==1 and not isclass and not annotated and get(750)>0 {
+        set(1370000+j-205000,get(750)-1)
+    }
+    if string_list { set(1370000+j-205000,9) }
+    if isclass { load_local(0) op("c9c3") }
+    set(3,get(3)*2-get(7))
+    finish(size)
+    here(skip)
+    set(3,locals)
+    set(7,arity)
+    set(50,klass)
+    set(49,get(49)-1)
+    set(47,0)
+    i=0
+    while i<locals {
+        set(200000+i,get(saved+i))
+        set(201000+i,get(saved+400+i))
+        i=i+1
+    }
+    if get(49) {
+        if klass { load_local(0) byte(80) }
+        new_array(locals+1)
+        op("41c7448604")
+        dword(address+6656)
+        i=0
+        while i<locals {
+            byte(80)
+            load_local(i)
+            put_property(i+1)
+            op("89c8")
+            i=i+1
+        }
+        if klass { put_property(field(pos)) } else { store_local(variable(pos)) }
+    }
+}
+fn assignment64(style) {
+    pos=get(1)
+    if get(2)!=1 { error("Expected statement") }
+    scan()
+    if style==1 and not take("be") { error("Expected be after variable name") }
+    if style==2 and not take("to") { error("Expected to after variable name") }
+    if not style and take("[") {
+        dest=variable(pos)
+        load_local(dest)
+        strings=get(28)==9
+        if array_ref() { error("Cannot assign a slice") }
+        byte(80)
+        if take("=") {
+            expression(1)
+            if strings { require_kind(pos,1,get(28)) }
+        }
+        else {
+            if strings { error("Assign a string to this field") }
+            token=get(2)
+            scan()
+            need("=")
+            op("498b048650")
+            expression(1)
+            arithmetic(token,0)
+        }
+        op("594989048e")
+        return 0
+    }
+    if not style and take(".") {
+        key=field(get(1))
+        scan()
+        if take("[") {
+            load_local(variable(pos))
+            property(key)
+            if array_ref() { error("Cannot assign a slice") }
+            byte(80)
+            need("=")
+            expression(1)
+            op("594989048e")
+            return 0
+        }
+        if take("=") {
+            resume=get(1)
+            seek(pos)
+            named(pos)
+            byte(80)
+            seek(resume)
+            expression(1)
+            put_property(key)
+            return 0
+        }
+        seek(pos)
+        expression(1)
+        return 0
+    }
+    if not style and matches("(") { seek(pos) expression(1) return 0 }
+    t=-1
+    if not style and take(":") { t=annotation() }
+    if get(50) {
+        load_local(0)
+        byte(80)
+        if not style { need("=") }
+        expression(1)
+        put_property(field(pos))
+        return 0
+    }
+    id=local_id(pos)
+    if style==2 and id<0 { error("Undefined variable") }
+    if style or take("=") { expression(1) }
+    else {
+        if id<0 { error("Undefined variable") }
+        token=get(2)
+        scan()
+        need("=")
+        load_local(id)
+        byte(80)
+        expression(1)
+        arithmetic(token,0)
+    }
+    if t>=0 { require_kind(pos,t,get(28)) }
+    if id>=0 {
+        declared=get(1780000+get(49)*400+id)
+        if declared { require_kind(pos,declared-1,get(28)) }
+    }
+    if id>=0 and get(201000+id)==0 and get(28)==1 { error("Cannot change number to string") }
+    id=variable(pos)
+    if t>=0 { set(1780000+get(49)*400+id,t+1) }
+    set(201000+id,get(28))
+    store_local(id)
+}
+fn statement64() {
+    if matches("assert") and not find_proc(get(1)) and local_id(get(1))<0 {
+        pos=get(1)
+        scan()
+        if take("(") {
+            expression(1)
+            need(")")
+            testvalue()
+            ok=branch(133)
+            emit_chars("Assertion failed at line ")
+            iconst(source_line(pos,source_start(pos)))
+            byte(80)
+            invoke(get(11),1)
+            iconst(10)
+            windows_call(get(17))
+            windows_call(get(19))
+            here(ok)
+            return 0
+        }
+        seek(pos)
+    }
+    if take("extern") { abi_declare() return 0 }
+    if take("subsystem") { need("windows") set(300220,2) return 0 }
+    if matches("gpu") {
+        pos=get(1)
+        scan()
+        if take(".") and take("wait") {
+            need("(") need(")")
+            await_gpu()
+            return 0
+        }
+        seek(pos)
+    }
+    if get(731) {
+        if matches("return") or matches("throw") or matches("GPU") or matches("fn") or phrase("function") or matches("class") or matches("import") { await_gpu() }
+        if get(734)==get(733) and (matches("continue") or matches("break")) { await_gpu() }
+    }
+    if take("GPU") {
+        set(730,0)
+        if take("auto") { set(730,1) }
+        if take("async") { set(730,2) }
+        gpu_block()
+        set(730,0)
+        return 0
+    }
+    if take("import") { include_module() return 0 }
+    if take("scratch") {
+        # Reclaim temporary allocations on normal exit from a scratch block.
+        oldhead=get(8)
+        oldexit=get(9)
+        set(8,0)
+        set(9,0)
+        set(63,get(63)+1)
+        op("418b86fcff3f0050")
+        suite()
+        if get(787) {
+            op("8b0424") real() byte(80) invoke(get(787),1)
+        }
+        op("58418986fcff3f00")
+        set(63,get(63)-1)
+        set(8,oldhead)
+        set(9,oldexit)
+        return 0
+    }
+    if take(";") { return 0 }
+    if phrase("let") { scan() assignment64(1) return 0 }
+    if phrase("set") { scan() assignment64(2) return 0 }
+    if phrase("repeat") { scan() repeat64() return 0 }
+    if phrase("function") { scan() definition64(0) return 0 }
+    if take("fn") { definition64(0) return 0 }
+    if take("class") { definition64(1) return 0 }
+    if take("while") { loop64(0) return 0 }
+    if take("for") { loop64(1) return 0 }
+    if take("break") { if not get(9) { error("break requires an enclosing loop") } p=jump() link(p,get(9)-1) return 0 }
+    if take("continue") { if not get(8) { error("continue requires an enclosing loop") } p=jump() link(p,get(8)) return 0 }
+    if take("if") {
+        no=branch_false()
+        plain=take("then")
+        if plain { body(2) } else { need("{") body(0) }
+        if take("else") {
+            end=jump()
+            here(no)
+            if plain { body(1) }
+            else { if matches("if") { statement64() } else { suite() } }
+            no=end
+        }
+        here(no)
+        return 0
+    }
+    if get(63) and (matches("return") or matches("throw")) { error("Cannot leave scratch block early") }
+    if take("try") {
+        prev=get(51)
+        op("4889e850")
+        set(51,0)
+        suite()
+        op("58")
+        end=jump()
+        need("catch")
+        need("(")
+        id=variable(get(1))
+        scan()
+        need(")")
+        if get(51) { here(get(51)) }
+        set(51,prev)
+        op("59")
+        store_local(id)
+        suite()
+        here(end)
+        return 0
+    }
+    if take("throw") {
+        expression(1)
+        set(51,jump())
+        return 0
+    }
+    if take("return") { expression(1) note_return() op("c9c3") return 0 }
+    spoken=phrase("say")
+    if spoken or matches("print") {
+        scan()
+        if not spoken { need("(") }
+        expression(1)
+        if not spoken { need(")") }
+        if get(28)==2 {
+            testvalue()
+             p=branch(132)
+            emit_chars("true")
+            end=jump()
+            here(p)
+            emit_chars("false")
+            here(end)
+        } else { display(0) }
+        iconst(10)
+        windows_call(get(17))
+        return 0
+    }
+    assignment64(0)
+}
+fn emit_chars(s) {
+    i=0
+    while at(s,i) { iconst(at(s,i)) windows_call(get(17)) i=i+1 }
+}
+fn run_tests() {
+    j=205000
+    count=0
+    while j<205000+3*get(5) {
+        pos=get(j)
+        if pos>=get(746) and pos<get(761) and get(1342200+(j-205000)/3) {
+            i=0
+            while i<5 and get(pos+i)==at("test_",i) { i=i+1 }
+            if i==5 {
+                if get(j+2) { seek(pos) error("Test functions must take no arguments") }
+                emit_chars("Running ")
+                while letter(get(pos)) or digit(get(pos)) {
+                    iconst(get(pos)) windows_call(get(17)) pos=pos+1
+                }
+                iconst(10) windows_call(get(17))
+                invoke(get(j+1),0)
+                count=count+1
+            }
+        }
+        j=j+3
+    }
+    if not count { error("No test_ functions in this file") }
+    emit_chars("Tests passed: ")
+    iconst(count) byte(80) invoke(get(11),1)
+    iconst(10) windows_call(get(17))
+}
+fn highlevel() {
+    set(0,1024)
+    scan()
+    image_header()
+    while get(1)<get(23) and take("fn") { definition() }
+    set(40,pc())
+    print_value()
+    set(44,pc())
+    emit_chars("Invalid array")
+    windows_call(get(19))
+    set(45,pc())
+    thread_entry()
+    here(get(16))
+    set(3,0)
+    set(7,0)
+    size=frame()
+    while get(1)<get(746) and get(2)!=0 { statement64() }
+    bundled_modules()
+    while get(2)!=0 { statement64() }
+    await_gpu()
+    if get(760) { run_tests() }
+    gpu_cleanup()
+    set(3,get(3)*2)
+    finish(size)
+    resolve()
+    windows_finish()
+}

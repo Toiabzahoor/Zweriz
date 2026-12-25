@@ -1,0 +1,9 @@
+# Print a short UTF-8 response from a URL supplied at run time.
+url=input("HTTP or HTTPS URL: ")
+body=net.http_get(url)
+if not net.ok() {
+    print("Cannot read a UTF-8 response within 4095 bytes.")
+    os.exit(1)
+}
+print(f"HTTP {net.status()}")
+print(body)

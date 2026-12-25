@@ -1,0 +1,276 @@
+# Optimizations for the Windows script backend. Cell 64 selects baseline.
+# Speculative readers restore the scanner on a miss and emit no partial code.
+fn small_integer() {
+    if get(2)!=2 or get(0)-get(1)>9 { return -1 }
+    n=0
+    i=get(1)
+    while i<get(0) { n=n*10+get(i)-48 i=i+1 }
+    scan()
+    if matches(".") { return -1 }
+    return n
+}
+# Fold exact non-negative integer subexpressions. No rounding, overflow,
+# negative zero or change in precedence is allowed.
+fn folded(minimum) {
+    x=small_integer()
+    if x<0 { return -1 }
+    while rank()>=minimum and rank()>=5 {
+        level=rank()
+        token=get(2)
+        scan()
+        y=folded(level+1)
+        if y<0 { return -1 }
+        if token==43 {
+            if x>1000000000-y { return -1 }
+            x=x+y
+        } else {
+            if token==45 {
+                if x<y { return -1 }
+                x=x-y
+            } else {
+                if token!=42 { return -1 }
+                if y>0 { if x>1000000000/y { return -1 } }
+                x=x*y
+            }
+        }
+    }
+    return x
+}
+fn first_atom(minimum) {
+    if not get(64) and not get(772) and get(2)==2 {
+        pos=get(1)
+        n=folded(minimum)
+        if n>=0 { fconst(n) set(28,0) return 0 }
+        seek(pos)
+    }
+    atom64()
+}
+# Recognize a pure unary function with a single literal arithmetic operand.
+# Entries are indexed by function-table offset, outside the name tables.
+fn record_leaf(entry) {
+    if get(64) or get(771) or get(7)!=1 or get(201000)==5 { return 0 }
+    start=get(1)
+    need("{")
+    if take("return") and get(2)==1 and same(get(1),get(200000)) {
+        scan()
+        pos=get(1)
+        if matches("+") or matches("-") or matches("*") or matches("/") {
+            scan()
+            if small_integer()>=0 and matches("}") { set(1320000+entry-205000,pos) }
+        }
+    }
+    seek(start)
+}
+fn inline_leaf(name,count) {
+    if get(64) or count!=1 { return 0 }
+    j=205000
+    while j<205000+3*get(5) {
+        if same(name,get(j)) {
+            pos=get(1320000+j-205000)
+            if not pos { return 0 }
+            resume=get(1)
+            seek(pos)
+            token=get(2)
+            scan()
+            fconst(small_integer())
+            arithmetic(token,0)
+            seek(resume)
+            return 1
+        }
+        j=j+3
+    }
+    return 0
+}
+# Allocate volatile XMM0..5 to numeric locals and literal operands.
+# Slots 1330000..5 are local IDs or negative literal positions. The
+# following table stores (destination, operation, source) triples.
+fn loop_slot(key) {
+    i=0
+    while i<get(65) {
+        if get(1330000+i)==key { return i }
+        i=i+1
+    }
+    if i>=6 { return -1 }
+    set(1330000+i,key)
+    set(65,i+1)
+    return i
+}
+fn numeric_local(index) {
+    if get(2)!=1 { return -1 }
+    id=local_id(get(1))
+    if id<0 or id==index or get(201000+id)!=0 { return -1 }
+    scan()
+    return loop_slot(id)
+}
+fn loop_operand(index) {
+    if get(2)!=2 { return numeric_local(index) }
+    pos=get(1)
+    scan()
+    if take(".") {
+        if get(2)!=2 or get(0)-get(1)>9 { return -1 }
+        scan()
+    }
+    return loop_slot(0-pos)
+}
+fn operation(token) {
+    if token==43 { return 88 }
+    if token==45 { return 92 }
+    if token==42 { return 89 }
+    if token==47 { return 94 }
+    return 0
+}
+fn loop_bound(id) {
+    if get(2)==2 { return small_integer() }
+    if get(2)!=1 { return -1 }
+    bound=local_id(get(1))
+    if bound<0 or bound==id or get(201000+bound)!=0 { return -1 }
+    scan()
+    return -2-bound
+}
+fn stage_bound(bound) {
+    if bound>=0 { fconst(bound) } else { load_local(0-bound-2) }
+    byte(80)
+}
+fn scalar_loop(id) {
+    if not take("=") { return 0 }
+    low=loop_bound(id)
+    if low==-1 or not take("to") { return 0 }
+    high=loop_bound(id)
+    if high==-1 or not take("{") { return 0 }
+    dynamic=low<0 or high<0
+    set(65,0)
+    end=1330010
+    while not take("}") {
+        dest=numeric_local(id)
+        if dest<0 { return 0 }
+        compound=not take("=")
+        if not compound {
+            if numeric_local(id)!=dest { return 0 }
+        }
+        start=end
+        precedence=6
+        while rank()>=5 {
+            code=operation(get(2))
+            if not code or rank()>precedence or end>=1330100 { return 0 }
+            precedence=rank()
+            scan()
+            if compound and not take("=") { return 0 }
+            source=loop_operand(id)
+            if source<0 or (source==dest and end!=start) { return 0 }
+            set(end,dest)
+            set(end+1,code)
+            set(end+2,source)
+            end=end+3
+            if compound { break }
+        }
+        if end==start { return 0 }
+        take(";")
+    }
+    if end==1330010 { return 0 }
+    resume=get(1)
+    if dynamic {
+        if get(65)>4 { return 0 }
+        # XMM4 and XMM5 retain the induction variable and captured limit.
+        # Keep the baseline double comparison and unit increment exactly.
+        stage_bound(low)
+        stage_bound(high)
+        fconst(1) byte(80)
+    } else { if high<=low { fconst(low) store_local(id) return 1 } }
+    # Construct constants before loading registers. Decimal conversion
+    # uses XMM0..2, so stage their exact IEEE values on the stack.
+    i=get(65)
+    while i>0 {
+        i=i-1
+        key=get(1330000+i)
+        if key<0 { seek(0-key) decimal() byte(80) }
+    }
+    seek(resume)
+    while i<get(65) {
+        key=get(1330000+i)
+        if key<0 { op("5866480f6e") byte(192+i*8) }
+        else { op("f20f10") byte(133+i*8) dword(displacement(key)) }
+        i=i+1
+    }
+    if dynamic { op("f20f10642410f20f106c2408") }
+    else { byte(185) dword(high-low) }
+    head=pc()
+    if dynamic { op("660f2eec") done=branch(134) }
+    i=1330010
+    while i<end {
+        op("f20f")
+        byte(get(i+1))
+        byte(192+8*get(i)+get(i+2))
+        i=i+3
+    }
+    if dynamic {
+        op("f20f582424")
+        back=jump() link(back,head)
+        here(done)
+        op("4883c418")
+    } else { op("ffc9") branch_to(133,head) }
+    i=0
+    while i<get(65) {
+        key=get(1330000+i)
+        if key>=0 { op("f20f11") byte(133+i*8) dword(displacement(key)) }
+        i=i+1
+    }
+    if dynamic { op("f20f11a5") dword(displacement(id)) }
+    else { fconst(high) store_local(id) }
+    return 1
+}
+# Preserve IEEE left-to-right addition, including the final 0..3 values.
+fn ordered_sum() {
+    op("83fa04")
+    tail=branch(130)
+    head=pc()
+    op("f2410f58448e04f2410f58448e0cf2410f58448e14f2410f58448e1c")
+    op("83c10883ea0483fa04")
+    branch_to(131,head)
+    here(tail)
+}
+# Lower matrix arithmetic directly. R8/R9 hold the inputs, R10 the
+# result, ECX the number of elements and EAX the returned array handle.
+fn vector_matrix(code,pair) {
+    op("50488b4c2408418b0c8e516a00")
+    invoke(get(43),2)
+    op("41594158478b5486fc45895486fc418b0c86")
+    if pair {
+        op("433b0c8e")
+        branch_to(133,get(44))
+        op("473b548efc")
+        branch_to(133,get(44))
+        op("4f8d4c8e04")
+    } else { op("66490f6ec9660f14c9") }
+    op("4f8d4486044d8d54860483f902")
+    tail=branch(130)
+    head=pc()
+    op("66410f1000")
+    if pair { op("66410f10094983c110") }
+    op("660f")
+    byte(code)
+    op("c166410f11024983c0104983c21083e90283f902")
+    branch_to(131,head)
+    here(tail)
+    op("85c9")
+    done=branch(132)
+    op("f2410f1000")
+    if pair { op("f2410f1009") }
+    op("f20f")
+    byte(code)
+    op("c1f2410f1102")
+    here(done)
+    set(28,5)
+}
+# Unaligned pair stores plus an odd-element tail.
+fn vector_fill() {
+    op("660f14c089ca83e201d1e9")
+    tail=branch(132)
+    head=pc()
+    op("660f11074883c710ffc9")
+    branch_to(133,head)
+    here(tail)
+    op("85d2")
+    done=branch(132)
+    op("f20f1107")
+    here(done)
+}

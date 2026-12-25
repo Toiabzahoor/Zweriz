@@ -1,0 +1,35 @@
+# Alternate the same three kernels with and without host boundaries.
+# Print baseline then resident milliseconds. Discard the first pair.
+fn baseline(a) {
+    start=time.now()
+    GPU { x=a+1 }
+    n=len(x)
+    GPU { x=x*2 }
+    m=len(x)
+    GPU { x=x-1 }
+    elapsed=time.now()-start
+    if n!=65536 or m!=65536 or sum(x)!=4294967296 { return -1 }
+    return elapsed*1000
+}
+fn resident(a) {
+    start=time.now()
+    GPU { x=a+1 }
+    GPU { x=x*2 }
+    GPU { x=x-1 }
+    elapsed=time.now()-start
+    if sum(x)!=4294967296 { return -1 }
+    return elapsed*1000
+}
+a=zeros(65536)
+for i=0 to len(a) { a[i]=i }
+for sample=0 to 16 {
+    scratch {
+        if sample%2==0 { b=baseline(a) r=resident(a) }
+        else { r=resident(a) b=baseline(a) }
+        print(b)
+        print(r)
+    }
+}
+print(gpu.dispatches())
+print(gpu.uploads())
+print(gpu.downloads())

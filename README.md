@@ -1,3 +1,5 @@
+> **Bootstrap branch** · [Build the self-hosted Windows compiler](Zweriz/README.md#rebuild-and-verify) · [Roadmap](Zweriz/ROADMAP.md) · [Rust VM compatibility](Zweriz/COMPATIBILITY.md)
+
 # I Built a Custom GPU Chess Engine and Virtual Machine in 12 Days (Because I Got Bored)
 
 Traditional chess engines are bottlenecked by CPU-bound Alpha-Beta pruning. GPUs inherently despise sequential branching, so the industry standard is to keep the search tree firmly on the CPU and only offload the neural network evaluation math.

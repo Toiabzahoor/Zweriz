@@ -1,0 +1,210 @@
+# The bundled loader removes the zw_ prefix from external symbol names.
+extern "kernel32.dll" zw_MultiByteToWideChar(u32,u32,ptr,i32,ptr,i32) -> i32
+extern "kernel32.dll" zw_WideCharToMultiByte(u32,u32,ptr,i32,ptr,i32,ptr,ptr) -> i32
+extern "kernel32.dll" zw_CreateFileW(ptr,u32,u32,ptr,u32,u32,ptr) -> ptr
+extern "kernel32.dll" zw_ReadFile(ptr,ptr,u32,ptr,ptr) -> i32
+extern "kernel32.dll" zw_WriteFile(ptr,ptr,u32,ptr,ptr) -> i32
+extern "kernel32.dll" zw_CloseHandle(ptr) -> i32
+extern "kernel32.dll" zw_GetFileAttributesW(ptr) -> i32
+extern "kernel32.dll" zw_DeleteFileW(ptr) -> i32
+extern "kernel32.dll" zw_LCMapStringW(u32,u32,ptr,i32,ptr,i32) -> i32
+extern "ucrtbase.dll" zw_strtod(ptr,ptr) -> f64
+extern "kernel32.dll" zw_GetEnvironmentVariableW(ptr,ptr,u32) -> u32
+extern "kernel32.dll" zw_ExitProcess(u32) -> void
+
+fn zwStatus() -> buffer { return mem.static(8) }
+fn io_ok() { return mem.load32(zwStatus(),0)==0 }
+fn io_eof() { return mem.load32(zwStatus(),4)!=0 }
+fn zwBad() -> str { mem.store32(zwStatus(),0,1) return "" }
+fn zwWide(s: str) -> buffer {
+    src=ffi.utf8(s)
+    dst=mem.alloc(2*mem.size(src))
+    if zw_MultiByteToWideChar(65001,8,ffi.ptr(src),-1,ffi.ptr(dst),mem.size(src))==0 { fail(1) }
+    return dst
+}
+fn zwNarrow(w: buffer) -> str {
+    dst=mem.alloc(4096)
+    null=ffi.ptr(0)
+    if zw_WideCharToMultiByte(65001,128,ffi.ptr(w),-1,ffi.ptr(dst),4096,null,null)==0 { fail(1) }
+    return ffi.string(dst)
+}
+fn string_len(s: str) { return mem.size(ffi.utf8(s))-1 }
+fn os_env(key: str) -> str {
+    dst=mem.alloc(8192)
+    n=zw_GetEnvironmentVariableW(ffi.ptr(zwWide(key)),ffi.ptr(dst),4096)
+    if n==0 or n>=4096 { return "" }
+    return zwNarrow(dst)
+}
+fn os_exit(code: f64) { zw_ExitProcess(code) }
+fn zwPart(src: buffer,start,stop) -> str {
+    dst=mem.alloc(stop-start+1)
+    for i=start to stop { mem.store8(dst,i-start,mem.load8(src,i)) }
+    return ffi.string(dst)
+}
+fn string_trim(s: str) -> str {
+    src=ffi.utf8(s)
+    i=0
+    n=mem.size(src)-1
+    while i<n and mem.load8(src,i)<=32 { i+=1 }
+    while n>i and mem.load8(src,n-1)<=32 { n-=1 }
+    return zwPart(src,i,n)
+}
+fn zwReadLine() -> str {
+    mem.store32(zwStatus(),0,0)
+    mem.store32(zwStatus(),4,0)
+    dst=mem.alloc(4096)
+    n=0
+    while true {
+        c=zwReadByte()
+        if c<0 { if n==0 { mem.store32(zwStatus(),4,1) } break }
+        if c==10 { break }
+        if c!=13 {
+            if n<4095 and c!=0 { mem.store8(dst,n,c) }
+            else { mem.store32(zwStatus(),0,1) }
+            n+=1
+        }
+    }
+    if not io_ok() { return "" }
+    return string_trim(ffi.string(dst))
+}
+fn input(prompt: str) -> str { zwPrompt(prompt) return zwReadLine() }
+fn io_exists(path: str) { return zw_GetFileAttributesW(ffi.ptr(zwWide(path)))!=-1 }
+fn io_read(path: str) -> str {
+    mem.store32(zwStatus(),0,0)
+    null=ffi.ptr(0)
+    h=zw_CreateFileW(ffi.ptr(zwWide(path)),2147483647+1,1,null,3,128,null)
+    if ffi.number(h)==-1 { return zwBad() }
+    buf=mem.alloc(4096)
+    size=mem.alloc(4)
+    ok=zw_ReadFile(h,ffi.ptr(buf),4096,ffi.ptr(size),null)
+    zw_CloseHandle(h)
+    n=mem.load32(size,0)
+    if not ok or n>=4096 { return zwBad() }
+    for i=0 to n { if mem.load8(buf,i)==0 { return zwBad() } }
+    if n and not zw_MultiByteToWideChar(65001,8,ffi.ptr(buf),n,null,0) { return zwBad() }
+    return ffi.string(buf)
+}
+fn zwSave(path: str,s: str,access,mode) {
+    null=ffi.ptr(0)
+    src=ffi.utf8(s)
+    n=mem.size(src)-1
+    size=mem.alloc(4)
+    mem.store32(zwStatus(),0,1)
+    h=zw_CreateFileW(ffi.ptr(zwWide(path)),access,1,null,mode,128,null)
+    if ffi.number(h)==-1 { return false }
+    ok=zw_WriteFile(h,ffi.ptr(src),n,ffi.ptr(size),null)
+    closed=zw_CloseHandle(h)
+    if not ok or not closed or mem.load32(size,0)!=n { return false }
+    mem.store32(zwStatus(),0,0)
+    return true
+}
+fn io_write(path: str,s: str) { return zwSave(path,s,1073741824,2) }
+fn io_append(path: str,s: str) { return zwSave(path,s,4,4) }
+fn io_delete(path: str) {
+    ok=zw_DeleteFileW(ffi.ptr(zwWide(path)))
+    mem.store32(zwStatus(),0,1-ok)
+    return ok!=0
+}
+fn file_read(path: str) -> str { return io_read(path) }
+fn file_write(path: str,s: str) { return io_write(path,s) }
+fn file_append(path: str,s: str) { return io_append(path,s) }
+fn file_exists(path: str) { return io_exists(path) }
+fn zwCase(s: str,mode) -> str {
+    w=zwWide(s)
+    dst=mem.alloc(8192)
+    if not zw_LCMapStringW(127,mode,ffi.ptr(w),-1,ffi.ptr(dst),4096) { fail(1) }
+    return zwNarrow(dst)
+}
+fn string_to_lower(s: str) -> str { return zwCase(s,256) }
+fn string_to_upper(s: str) -> str { return zwCase(s,512) }
+fn zwFind(src: buffer,key: buffer,start) {
+    n=mem.size(key)-1
+    for i=start to mem.size(src)-n {
+        j=0
+        while j<n and mem.load8(src,i+j)==mem.load8(key,j) { j+=1 }
+        if j==n { return i }
+    }
+    return -1
+}
+fn string_find(s: str,key: str) { return zwFind(ffi.utf8(s),ffi.utf8(key),0) }
+fn string_contains(s: str,key: str) { return string_find(s,key)>=0 }
+fn split(s: str,sep: str) {
+    src=ffi.utf8(s)
+    key=ffi.utf8(sep)
+    n=mem.size(key)-1
+    if n==0 { return [s] }
+    count=1
+    i=zwFind(src,key,0)
+    while i>=0 { count+=1 i=zwFind(src,key,i+n) }
+    out=zeros(count)
+    start=0
+    for k=0 to count-1 {
+        i=zwFind(src,key,start)
+        out[k]=zwPart(src,start,i)
+        start=i+n
+    }
+    out[count-1]=zwPart(src,start,mem.size(src)-1)
+    return out
+}
+fn string_split(s: str,sep: str) { return split(s,sep) }
+fn string_join(parts: strings,sep: str) -> str {
+    dst=mem.alloc(4096)
+    key=ffi.utf8(sep)
+    n=0
+    for i=0 to len(parts) {
+        scratch {
+            word=ffi.utf8(parts[i])
+            if i>0 {
+                for j=0 to mem.size(key)-1 {
+                    if n>=4095 { fail(1) }
+                    mem.store8(dst,n,mem.load8(key,j))
+                    n+=1
+                }
+            }
+            for j=0 to mem.size(word)-1 {
+                if n>=4095 { fail(1) }
+                mem.store8(dst,n,mem.load8(word,j))
+                n+=1
+            }
+        }
+    }
+    return ffi.string(dst)
+}
+fn string_replace(s: str,key: str,replacement: str) -> str {
+    return string_join(split(s,key),replacement)
+}
+fn string_from_char_code(code: f64) -> str {
+    if code<=0 or code>1114111 or (code>=55296 and code<=57343) { invalid_array() }
+    w=mem.alloc(8)
+    if code<=65535 { mem.store32(w,0,code) }
+    else {
+        rest=code-65536
+        mem.store32(w,0,55296+(rest-rest%1024)/1024+65536*(56320+rest%1024))
+    }
+    return zwNarrow(w)
+}
+fn string_char_code_at(s: str,index: f64) {
+    w=zwWide(s)
+    i=0
+    p=0
+    while true {
+        c=mem.load8(w,p)+256*mem.load8(w,p+1)
+        if c==0 { invalid_array() }
+        p+=2
+        if c>=55296 and c<=56319 {
+            c=65536+(c-55296)*1024+mem.load8(w,p)+256*mem.load8(w,p+1)-56320
+            p+=2
+        }
+        if i==index { return c }
+        i+=1
+    }
+}
+fn string_parse_num(s: str) {
+    b=ffi.utf8(string_trim(s))
+    end=mem.alloc(8)
+    value=zw_strtod(ffi.ptr(b),ffi.ptr(end))
+    consumed=ffi.number(mem.loadPtr(end,0))-ffi.number(ffi.ptr(b))
+    if consumed==0 or consumed!=mem.size(b)-1 { mem.store32(zwStatus(),0,1) return 0 }
+    mem.store32(zwStatus(),0,0)
+    return value
+}

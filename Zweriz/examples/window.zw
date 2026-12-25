@@ -1,0 +1,27 @@
+# A native Windows application. Control positions are x, y, width, height.
+gui.window("Zweriz",460,278)
+gui.heading("Hello, Windows",28,22,400,42)
+gui.label("Enter your name",30,82,400,24)
+name=gui.input("",30,110,270,31)
+greet=gui.button("Say hello",310,109,120,33)
+message=gui.label("Ready when you are.",30,163,400,32)
+reset=gui.button("Reset",30,217,100,33)
+quit=gui.button("Close",330,217,100,33)
+gui.focus(name)
+
+while true {
+    event=gui.next()
+    if event==0 { break }
+    if event==quit { gui.close() break }
+    scratch {
+        if event==greet {
+            who=gui.text(name)
+            gui.setText(message,f"Hello, {who}!")
+        }
+        if event==reset {
+            gui.setText(name,"")
+            gui.setText(message,"Ready when you are.")
+            gui.focus(name)
+        }
+    }
+}

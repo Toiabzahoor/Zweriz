@@ -1,0 +1,36 @@
+# One ordinary function. The CPU calls it on a scalar and the GPU maps it
+# over a vector, with a data-dependent iteration count for each element.
+fn steps(n) {
+    count=0
+    while n>1 {
+        if n%2==0 { n=n/2 }
+        else { n=n*3+1 }
+        count+=1
+    }
+    return count
+}
+
+print(gpu.name())
+input=zeros(1024)
+for i=0 to len(input) { input[i]=i+1 }
+GPU { counts=steps(input) }
+errors=0
+for i=0 to len(input) {
+    if counts[i]!=steps(input[i]) { errors+=1 }
+}
+print(f"Parallel mismatches {errors}")
+
+# Indexed state updates preserve iteration order.
+fn prefix(a: array) -> array {
+    GPU {
+        out=zeros(len(a))
+        for i=0 to len(a) {
+            out[i]=a[i]
+            if i>0 { out[i]+=out[i-1] }
+        }
+        return out
+    }
+}
+totals=prefix(counts)
+print(totals[1023])
+print(sum(counts))

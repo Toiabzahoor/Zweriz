@@ -1,0 +1,24 @@
+fn emit(s) {
+    i = 0
+    while at(s, i) { put(at(s, i)) i = i + 1 }
+}
+fn digits(n) {
+    if n <= -10 { digits(n / 10) }
+    put(48 - n % 10)
+}
+fn number(n) {
+    if n < 0 { put(45) digits(n) } else { digits(-n) }
+}
+fn zeros(n) {
+    p = get(1048575)
+    if p == 0 { p = 1 }
+    if n < 0 or n >= 1048575 - p { fail(n) }
+    set(p, n)
+    set(1048575, p + n + 1)
+    return p
+}
+fn len(a) { return get(a) }
+fn element(a, i) {
+    if i < 0 or i >= len(a) { fail(i) }
+    return a + i + 1
+}

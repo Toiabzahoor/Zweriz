@@ -1,0 +1,189 @@
+extern "ucrtbase.dll" zw_exp(f64) -> f64
+extern "ucrtbase.dll" zw_tanh(f64) -> f64
+extern "ucrtbase.dll" zw_log1p(f64) -> f64
+# Records are eight slots: output, gradient, input, second operand,
+# operation, first parent, second parent and an operation-specific value.
+# Record zero denotes a constant. Slot zero holds the last record offset.
+fn zwLookup(t,a) {
+    p=t[0]
+    while p>0 {
+        if zwIdentity(t[p])==zwIdentity(a) { return p }
+        p-=8
+    }
+    return 0
+}
+fn zwRecord(out: matrix,a,b,op,pair,extra) {
+    t=zwTape()
+    left=zwLookup(t,a)
+    right=0
+    if pair { right=zwLookup(t,b) }
+    if not left and not right and op!=0 { return out }
+    p=t[0]+8
+    if p>=8192 { invalid_array() }
+    t[p]=out
+    t[p+1]=zeros(len(out)/columns(out),columns(out))
+    t[p+2]=a
+    t[p+3]=b
+    t[p+4]=op
+    t[p+5]=left
+    t[p+6]=right
+    t[p+7]=extra
+    t[0]=p
+    return out
+}
+fn zwPrune(limit) {
+    t=zwTape()
+    while t[0]>0 {
+        if zwIdentity(t[t[0]+1])<limit { break }
+        t[0]-=8
+    }
+}
+fn zwBinary(a,b,op,pair) {
+    out=zw_matrix(a,b,op,pair)
+    return zwRecord(out,a,b,op,pair,pair)
+}
+fn nn_track(a) {
+    t=zwTape()
+    if not zwLookup(t,a) { zwRecord(a,a,0,0,0,0) }
+}
+fn nn_grad(a) {
+    t=zwTape()
+    p=zwLookup(t,a)
+    if not p { invalid_array() }
+    return t[p+1]
+}
+fn nn_reset() { t=zwTape() t[0]=0 }
+fn nn_zero_grad() {
+    t=zwTape()
+    dst=0
+    p=8
+    while p<=t[0] {
+        if t[p+4]==0 {
+            dst+=8
+            for k=0 to 8 { t[dst+k]=t[p+k] }
+            grad=t[dst+1]
+            for i=0 to len(grad) { grad[i]=0 }
+        }
+        p+=8
+    }
+    t[0]=dst
+}
+fn nn_step(rate: f64) {
+    t=zwTape()
+    p=8
+    while p<=t[0] {
+        if t[p+4]==0 {
+            a=t[p]
+            g=t[p+1]
+            for i=0 to len(a) { a[i]-=rate*g[i] }
+        }
+        p+=8
+    }
+}
+fn zwSigmoid(x) {
+    if x>=0 { return 1/(1+zw_exp(-x)) }
+    e=zw_exp(x)
+    return e/(1+e)
+}
+fn zwActivate(a,op,alpha) {
+    w=columns(a)
+    out=zeros(len(a)/w,w)
+    if op==6 and (alpha<0 or alpha>=1) { invalid_array() }
+    if op==6 { mask=zeros(len(a)) }
+    for i=0 to len(a) {
+        x=a[i]
+        if op==1 { if x>0 { out[i]=x } }
+        if op==2 { out[i]=zwSigmoid(x) }
+        if op==3 { out[i]=zw_tanh(x) }
+        if op==4 { if x>0 { out[i]=x } else { out[i]=alpha*x } }
+        if op==5 { out[i]=0.5*x*(1+zw_tanh(0.797884561*(x+0.044715*x*x*x))) }
+        if op==6 { if random_float()>=alpha { mask[i]=1/(1-alpha) out[i]=x*mask[i] } }
+        if op==7 { out[i]=x*zwSigmoid(x) }
+        if op==8 { out[i]=math.max(x,0)+zw_log1p(zw_exp(-abs(x))) }
+    }
+    if op==6 { return zwRecord(out,a,0,op,0,mask) }
+    return zwRecord(out,a,0,op,0,alpha)
+}
+fn nn_relu(a) { return zwActivate(a,1,0) }
+fn nn_sigmoid(a) { return zwActivate(a,2,0) }
+fn nn_tanh(a) { return zwActivate(a,3,0) }
+fn nn_leaky_relu(a,alpha: f64) { return zwActivate(a,4,alpha) }
+fn nn_gelu(a) { return zwActivate(a,5,0) }
+fn nn_dropout(a,p: f64) { return zwActivate(a,6,p) }
+fn nn_swish(a) { return zwActivate(a,7,0) }
+fn nn_silu(a) { return zwActivate(a,7,0) }
+fn nn_softplus(a) { return zwActivate(a,8,0) }
+fn nn_softmax(a) {
+    w=columns(a)
+    out=zeros(len(a)/w,w)
+    if len(a)==0 { return zwRecord(out,a,0,9,0,0) }
+    peak=a[0]
+    for i=1 to len(a) { if a[i]>peak { peak=a[i] } }
+    for i=0 to len(a) { out[i]=zw_exp(a[i]-peak) }
+    total=sum(out)
+    for i=0 to len(a) { out[i]/=total }
+    return zwRecord(out,a,0,9,0,0)
+}
+fn zwDerivative(op,x,y,param) {
+    if op==1 { if x>0 { return 1 } return 0 }
+    if op==2 { return y*(1-y) }
+    if op==3 { return 1-y*y }
+    if op==4 { if x>0 { return 1 } return param }
+    if op==5 {
+        t=zw_tanh(0.797884561*(x+0.044715*x*x*x))
+        return 0.5*(1+t+x*(1-t*t)*0.797884561*(1+0.134145*x*x))
+    }
+    if op==7 { s=zwSigmoid(x) return s+x*s*(1-s) }
+    return zwSigmoid(x)
+}
+fn zwReverse(t,p) {
+    op=t[p+4]
+    if op==0 { return 0 }
+    a=t[p+2]
+    b=t[p+3]
+    g=t[p+1]
+    out=t[p]
+    left=t[p+5]
+    right=t[p+6]
+    extra=t[p+7]
+    if left { ga=t[left+1] }
+    if right { gb=t[right+1] }
+    dot=0
+    if op==9 { for i=0 to len(out) { dot+=g[i]*out[i] } }
+    for i=0 to len(out) {
+        d=g[i]
+        x=a[i]
+        if op>=42 {
+            y=b
+            if extra { y=b[i] }
+            dx=d
+            dy=d
+            if op==45 { dy=-d }
+            if op==42 { dx=d*y dy=d*x }
+            if op==47 { dx=d/y dy=-d*x/(y*y) }
+            if left { ga[i]+=dx }
+            if right { gb[i]+=dy }
+        } else {
+            if op==9 { ga[i]+=out[i]*(d-dot) }
+            else {
+                if op==6 { ga[i]+=d*extra[i] }
+                else { ga[i]+=d*zwDerivative(op,x,out[i],extra) }
+            }
+        }
+    }
+}
+fn nn_backward(loss) {
+    t=zwTape()
+    p=zwLookup(t,loss)
+    if not p { invalid_array() }
+    for k=0 to p/8 {
+        q=(k+1)*8
+        if t[q+4]!=0 {
+            grad=t[q+1]
+            for i=0 to len(grad) { grad[i]=0 }
+        }
+    }
+    g=t[p+1]
+    for i=0 to len(g) { g[i]+=1 }
+    while p>0 { zwReverse(t,p) p-=8 }
+}

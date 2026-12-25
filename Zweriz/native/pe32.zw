@@ -1,0 +1,95 @@
+# Relocatable PE32 image for the self-hosting integer compiler.
+# Standalone console programs import only four Windows kernel functions.
+fn pad(end) {
+    if pc() > end { fail(get(1)) }
+    while pc() < end { byte(0) }
+}
+fn windows_header() {
+    # DOS signature and PE offset
+    pad(0)
+    op("4d5a000000000000000000000000000000000000000000000000000000000000")
+    op("0000000000000000000000000000000000000000000000000000000080")
+    # COFF header for i386 and three sections
+    pad(128)
+    op("504500004c010300000000000000000000000000e0000201")
+    # PE32 optional header, image base 4 MiB, stack reserve 8 MiB
+    pad(152)
+    op("0b01000000000000000200000000400000200000002000000010000000004000")
+    op("0010000000020000060000000000000006000000000000000000700000020000")
+    op("0000000003004001000080000010000000001000001000000000000010000000")
+    op("0000000000000000001000002800000000000000000000000000000000000000")
+    pad(312)
+    pad(344)
+    op("4010000014")
+    # Import data, executable code and a zero-filled 4 MiB word arena
+    pad(376)
+    op("2e69646174610000000200000010000000020000000200000000000000000000")
+    op("00000000400000c02e7465787400000000000000002000000000000000040000")
+    op("000000000000000000000000200000602e627373000000000000400000003000")
+    op("0000000000000000000000000000000000000000800000c0")
+    # Kernel32 import directory and thunk tables
+    pad(512)
+    op("6010000000000000000000008010000040100000000000000000000000000000")
+    pad(576)
+    op("0011000020110000401100006011000000000000000000000000000000000000")
+    op("0011000020110000401100006011")
+    # Library and import names
+    pad(640)
+    op("4b45524e454c33322e646c6c0000000000000000000000000000000000000000")
+    pad(704)
+    pad(736)
+    pad(768)
+    op("000047657453746448616e646c65000000000000000000000000000000000000")
+    op("00005265616446696c6500000000000000000000000000000000000000000000")
+    op("0000577269746546696c65000000000000000000000000000000000000000000")
+    op("00004578697450726f63657373")
+    # Call the program, then ExitProcess(0)
+    pad(1024)
+    op("e8000000006a00ff154c1040")
+    # Read one byte from standard input, return -1 at EOF
+    pad(1056)
+    op("6a006a006a008d442404506a018d442410506af6ff154010400050ff15441040")
+    op("00595ab8ffffffff85c974030fb6c2c3")
+    # Write AL to standard output
+    pad(1120)
+    op("506a006a008d442404506a018d442410506af5ff154010400050ff1548104000")
+    op("5958c3")
+    # ExitProcess(1) on compiler failure
+    pad(1184)
+    op("6a01ff154c1040")
+    pad(1280)
+}
+fn relocate(offset) {
+    rva = offset + 7168
+    dword(rva - rva % 4096)
+    dword(12)
+    dword(12288 + rva % 4096)
+}
+fn windows_finish() {
+    pad(((pc() + 3) / 4) * 4)
+    start = pc()
+    # Absolute addresses of the six import calls, then word arena references.
+    relocate(1033)
+    relocate(1078)
+    relocate(1085)
+    relocate(1141)
+    relocate(1148)
+    relocate(1188)
+    i = 0
+    while i < get(15) {
+        relocate(get(299999 - i))
+        i = i + 1
+    }
+    patch(288, start + 7168)
+    patch(292, pc() - start)
+    pad(((pc() + 511) / 512) * 512)
+    size = pc() - 1024
+    patch(156, size)
+    # The virtual code section reaches the fixed word arena at RVA 0x300000.
+    patch(424, 3137536)
+    patch(432, size)
+}
+fn windows_call(target) {
+    byte(232)
+    dword(target - pc() - 4)
+}

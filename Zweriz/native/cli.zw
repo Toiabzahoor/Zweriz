@@ -1,0 +1,445 @@
+# These two intrinsics are replaced by the x64 emitter. The 32-bit seed
+# runs the stdin/stdout bootstrap path with the stub implementations.
+fn sys(id) { return 0 }
+fn cmdchar(i) { return 0 }
+fn api(id, mask, a, b, c, d, e, f, g) {
+    set(99,mask)
+    set(100,a)
+    set(101,b)
+    set(102,c)
+    set(103,d)
+    set(104,e)
+    set(105,f)
+    set(106,g)
+    set(107,0)
+    set(108,0)
+    set(109,0)
+    return sys(id)
+}
+fn close(h) { api(6,0,h,0,0,0,0,0,0) }
+# File spans for imported modules are recorded as they enter the scanner.
+fn source_start(pos) {
+    if pos>=get(746) and pos<=get(761) { return get(746) }
+    i=0
+    while i<get(55) {
+        if pos>=get(1341100+i) and pos<=get(1341600+i) { return get(1341100+i) }
+        i=i+1
+    }
+    return 0
+}
+fn source_line(pos,start) {
+    n=1
+    while start<pos {
+        if get(start)==10 { n=n+1 }
+        start=start+1
+    }
+    return n
+}
+fn path_char(c) {
+    if c<128 { put(c) return 0 }
+    if c<2048 { put(192+c/64) }
+    else {
+        if c<65536 { put(224+c/4096) }
+        else { put(240+c/262144) put(128+c/4096%64) }
+        put(128+c/64%64)
+    }
+    put(128+c%64)
+}
+fn location(pos) {
+    if not get(762) { return 0 }
+    start=source_start(pos)
+    if not start { return 0 }
+    if start==get(746) {
+        i=0
+        while wideget(1200000,i) {
+            c=wideget(1200000,i)
+            if c>=55296 and c<56320 {
+                next=wideget(1200000,i+1)
+                if next>=56320 and next<57344 {
+                    c=65536+(c-55296)*1024+next-56320
+                    i=i+1
+                }
+            }
+            path_char(c)
+            i=i+1
+        }
+    } else {
+        i=0
+        while get(1341100+i)!=start { i=i+1 }
+        p=get(204000+i)
+        while letter(get(p)) or digit(get(p)) { put(get(p)) p=p+1 }
+        emit(".zw")
+    }
+    put(58) number(source_line(pos,start)) put(58)
+    p=pos
+    while p>start and get(p-1)!=10 { p=p-1 }
+    number(pos-p+1) put(10)
+}
+fn need(s) {
+    if take(s) { return 0 }
+    location(get(1))
+    emit("Expected ") emit(s) put(10)
+    fail(get(1))
+}
+fn error(message) { location(get(1)) print("Zweriz error") emit(message) put(10) fail(0) }
+fn append(c) {
+    if get(22) >= 199998 or c == 0 { error("Invalid or oversized source") }
+    set(get(22), c)
+    set(22, get(22) + 1)
+}
+fn line(s) {
+    i = 0
+    while at(s,i) { append(at(s,i)) i = i + 1 }
+    append(10)
+}
+fn prefix() {
+    set(22,1024)
+    line("fn emit(s) {")
+    line("    i = 0")
+    line("    while at(s, i) { put(at(s, i)) i = i + 1 }")
+    line("}")
+    line("fn digits(n) {")
+    line("    if n <= -10 { digits(n / 10) }")
+    line("    put(48 - n % 10)")
+    line("}")
+    line("fn number(n) {")
+    line("    if n < 0 { put(45) digits(n) } else { digits(-n) }")
+    line("}")
+    line("fn zeros(n) {")
+    line("    p = get(1048575)")
+    line("    if p == 0 { p = 1 }")
+    line("    if n < 0 or n >= 1048575 - p { fail(n) }")
+    line("    set(p, n)")
+    line("    set(1048575, p + n + 1)")
+    line("    return p")
+    line("}")
+    line("fn len(a) { return get(a) }")
+    line("fn element(a, i) {")
+    line("    if i < 0 or i >= len(a) { fail(i) }")
+    line("    return a + i + 1")
+    line("}")
+    set(23,get(22))
+}
+fn stdin_compile() {
+    prefix()
+    c = read()
+    while c >= 0 { append(c) c = read() }
+    assemble()
+    i = 0
+    while i < pc() { put(get(300000 + i)) i = i + 1 }
+}
+# Store Windows UTF-16 paths as pairs of code units per cell.
+fn widechar(path,i,c) {
+    p = path + i / 2
+    if i % 2 { set(p,((get(p)%65536+65536)%65536)+c*65536) } else { set(p,c) }
+}
+fn wideget(path,i) {
+    v=get(path+i/2)
+    if i%2 { v=(v-((v%65536+65536)%65536))/65536 }
+    return (v%65536+65536)%65536
+}
+fn argument(path) {
+    i = get(24)
+    while cmdchar(i)==32 or cmdchar(i)==9 { i=i+1 }
+    quoted = 0
+    j = 0
+    while cmdchar(i) {
+        c = cmdchar(i)
+        if not quoted and (c==32 or c==9) { break }
+        if c==34 { quoted=not quoted } else {
+            if j>=2047 { error("Path too long") }
+            widechar(path,j,c)
+            j=j+1
+        }
+        i=i+1
+    }
+    if quoted { error("Unclosed quote") }
+    set(24,i)
+    widechar(path,j,0)
+    return j
+}
+fn equal(path,s) {
+    i=0
+    while at(s,i) {
+        v=get(path+i/2)
+        if i%2 { v=v/65536 }
+        if v%65536!=at(s,i) { return 0 }
+        i=i+1
+    }
+    v=get(path+i/2)
+    if i%2 { v=v/65536 }
+    return v%65536==0
+}
+fn input(path) {
+    h=api(5,1,path,0-2147483647-1,1,0,3,128,0)
+    if h==-1 { error("Cannot open source file") }
+    success=api(1,10,h,1100000,200000,35,0,0,0)
+    close(h)
+    if not success { error("Cannot read source file") }
+    if not get(56) { prefix() }
+    if not get(56) and get(35)>=7 and get(1100000)==1919907619 and get(1100001)%16777216==3289956 { set(25,1) }
+    if not get(56) and not get(25) and not get(57) {
+        line("fn sendchar(b,c) {")
+        line("    if b==0 { put(c) return 0 }")
+        line("    p=b-1048576")
+        line("    if get(p)>=4095 { fail(0) }")
+        line("    set(p,get(p)+1)")
+        line("    set(p+get(p),c)")
+        line("}")
+        line("fn sendtext(s,b) {")
+        line("    i=0")
+        line("    if s>=1048576 {")
+        line("        p=s-1048576")
+        line("        while i<get(p) { i=i+1 sendchar(b,get(p+i)) }")
+        line("    } else {")
+        line("        while at(s,i) { sendchar(b,at(s,i)) i=i+1 }")
+        line("    }")
+        line("}")
+        line("fn senddigits(n,b) {")
+        line("    if n>=10 { senddigits(n/10,b) }")
+        line("    sendchar(b,48+n%10)")
+        line("}")
+        line("fn sendreal(sign,n,f,b) {")
+        line("    if sign { sendchar(b,45) }")
+        line("    if f>=1000000000 { n=n+1 f=0 }")
+        line("    senddigits(n,b)")
+        line("    if f {")
+        line("        sendchar(b,46)")
+        line("        k=100000000")
+        line("        while f and k { sendchar(b,48+f/k) f=f%k k=k/10 }")
+        line("    }")
+        line("}")
+        line("fn reserve(n,fill) {")
+        line("    if n<0 or n>500000 { fail(n) }")
+        line("    a=zeros(2*n+1)+1")
+        line("    set(a-1,1)")
+        line("    set(a,n)")
+        line("    fill64(a,n,fill)")
+        line("    return a")
+        line("}")
+        line("fn zwTextEqual(a,b) {")
+        line("    i=0")
+        line("    while true {")
+        line("        if a>=1048576 { p=a-1048576 x=0 if i<get(p) { x=get(p+1+i) } } else { x=at(a,i) }")
+        line("        if b>=1048576 { p=b-1048576 y=0 if i<get(p) { y=get(p+1+i) } } else { y=at(b,i) }")
+        line("        if x!=y { return 0 }")
+        line("        if not x { return 1 }")
+        line("        i=i+1")
+        line("    }")
+        line("}")
+        set(23,get(22))
+        matrix_library()
+        set(746,get(22))
+    }
+    i=0
+    if get(35)>=3 and at(5448576,0)==239 and at(5448576,1)==187 and at(5448576,2)==191 { i=3 }
+    while i<get(35) {
+        append(at(5448576,i))
+        i=i+1
+    }
+}
+fn include_module() {
+    which=standard_module()
+    if which {
+        scan()
+        load_standard(which)
+        return 0
+    }
+    if get(2)!=1 { error("Expected a module name") }
+    name=get(1)
+    scan()
+    resume=get(1)
+    i=0
+    while i<get(55) {
+        if same(name,get(204000+i)) { return 0 }
+        i=i+1
+    }
+    if i>=500 { error("Too many modules") }
+    set(204000+i,name)
+    module_index=i
+    set(55,i+1)
+    path=1206000
+    n=0
+    i=0
+    while wideget(1200000,i) {
+        c=wideget(1200000,i)
+        widechar(path,i,c)
+        i=i+1
+        if c==47 or c==92 { n=i }
+    }
+    while letter(get(name)) or digit(get(name)) {
+        if n>=2040 { error("Module name too long") }
+        widechar(path,n,get(name))
+        name=name+1
+        n=n+1
+    }
+    widechar(path,n,46)
+    widechar(path,n+1,122)
+    widechar(path,n+2,119)
+    widechar(path,n+3,0)
+    start=get(22)+1
+    set(22,start)
+    set(56,1)
+    input(path)
+    set(1341100+module_index,start)
+    set(1341600+module_index,get(22))
+    seek(start)
+    bundled_modules()
+    while get(2)!=0 { statement64() }
+    seek(resume)
+}
+fn save(path,temporary) {
+    mode=1
+    if temporary { mode=5 }
+    h=api(5,1,path,1073741824,0,0,mode,128,0)
+    if h==-1 and not temporary and not get(57) {
+        # Rebuild only a file with our PE signature. Check and truncate via
+        # the same exclusive handle to avoid a path replacement race.
+        h=api(5,1,path,-1073741824,0,0,3,128,0)
+        if h==-1 { error("Cannot open output") }
+        if not api(1,10,h,500,80,35,0,0,0) or get(35)!=80 or get(516)!=875976538 or get(517)!=556877136 {
+            error("Refusing to replace unrelated file")
+        }
+        if api(17,0,h,0,0,0,0,0,0)!=0 or not api(18,0,h,0,0,0,0,0,0) { error("Cannot reset output") }
+    }
+    if h==-1 { error("Cannot create output. Use a new destination.") }
+    i=0
+    while i<pc() {
+        p=300000+i
+        set(1100000+i/4, get(p)+256*get(p+1)+65536*get(p+2)+16777216*get(p+3))
+        i=i+4
+    }
+    success=api(2,10,h,1100000,pc(),35,0,0,0)
+    close(h)
+    if not success or get(35)!=pc() { error("Cannot write executable") }
+}
+fn run_native(path) {
+    n=api(7,2,1024,1205000,0,0,0,0,0)
+    if n==0 or n>=1024 { error("No temporary directory") }
+    set(200,7798906)
+    set(201,0)
+    if not api(8,11,1205000,200,0,path,0,0,0) { error("Cannot create temporary file") }
+    save(path,1)
+    # STARTUPINFOW and PROCESS_INFORMATION
+    set(300,104)
+    set(99,769)
+    set(100,path)
+    set(101,0)
+    set(102,0)
+    set(103,0)
+    set(104,1)
+    set(105,0)
+    set(106,0)
+    set(107,0)
+    set(108,300)
+    set(109,350)
+    ok=sys(9)
+    if ok {
+        close(get(352))
+        api(10,0,get(350),-1,0,0,0,0,0)
+        api(11,2,get(350),35,0,0,0,0,0)
+        close(get(350))
+    }
+    api(12,1,path,0,0,0,0,0,0)
+    if not ok { error("Could not launch compiled program") }
+    api(3,0,get(35),0,0,0,0,0,0)
+}
+fn elfline(s) {
+    i=0
+    while at(s,i) {
+        c=at(s,i)
+        if c==126 { c=34 }
+        append(c)
+        i=i+1
+    }
+    append(10)
+}
+fn extension(dest,n,elf) {
+    if n<4 or wideget(dest,n-3)!=46 or wideget(dest,n-2)!=122 or wideget(dest,n-1)!=119 { error("Expected a .zw file") }
+    widechar(dest,n-2,101)
+    if elf { widechar(dest,n-1,108) widechar(dest,n,102) }
+    else { widechar(dest,n-1,120) widechar(dest,n,101) }
+    widechar(dest,n+1,0)
+}
+fn main() {
+    if cmdchar(0)==0 { stdin_compile() return 0 }
+    src=1200000
+    dest=1202000
+    opt=1204000
+    argument(opt)
+    n=argument(src)
+    if n==0 or equal(src,"--help") {
+        print("Zweriz x64")
+        print("zweriz file.zw")
+        print("zweriz run file.zw")
+        print("zweriz check file.zw")
+        print("zweriz ir file.zw")
+        print("zweriz test file.zw")
+        print("zweriz build file.zw [--release|--no-opt] [-o file.exe]")
+        print("Pass switches: --no-regalloc --no-inline --no-fold --no-simd --no-unroll --no-load-fusion --no-dce")
+        print("zweriz --x86 [file.zw [output.elf]]")
+        return 0
+    }
+    if equal(src,"--x86") {
+        set(57,1)
+        n=argument(src)
+        if n {
+            input(src)
+            if not argument(dest) { dest=src extension(dest,n,1) }
+        } else {
+            prefix()
+            elf_source()
+            i=0
+            while i<7 { widechar(dest,i,at("x86.elf",i)) i=i+1 }
+        }
+        elf_assemble()
+        save(dest,0)
+        return 0
+    }
+    build=equal(src,"build")
+    set(764,equal(src,"ir"))
+    check=equal(src,"check") or get(764)
+    set(760,equal(src,"test"))
+    if build or check or get(760) or equal(src,"run") {
+        n=argument(src)
+        if n==0 { error("Missing source path") }
+        if n>=2042 { error("Path too long") }
+        while argument(opt) {
+            if equal(opt,"--no-regalloc") { set(770,1) continue }
+            if equal(opt,"--no-inline") { set(771,1) continue }
+            if equal(opt,"--no-fold") { set(772,1) continue }
+            if equal(opt,"--no-simd") { set(773,1) continue }
+            if equal(opt,"--no-unroll") { set(774,1) continue }
+            if equal(opt,"--no-load-fusion") { set(775,1) continue }
+            if equal(opt,"--no-dce") { set(776,1) continue }
+            if equal(opt,"-o") {
+                if not build { error("Only build accepts an output path") }
+                if not argument(dest) { error("Missing destination") }
+            } else {
+                if equal(opt,"--no-opt") { set(64,1) }
+                else {
+                    if not equal(opt,"--release") { error("Unknown build option") }
+                    set(64,0)
+                }
+            }
+        }
+    }
+    input(src)
+    set(761,get(22))
+    if not get(25) { set(762,1) }
+    if get(25) and get(760) { error("Tests require a native script") }
+    if get(25) and get(764) { error("Expression IR requires a native script") }
+    if get(25) { assemble() } else { highlevel() }
+    set(762,0)
+    if check { print("Check passed") return 0 }
+    if build {
+        if not get(dest) {
+            dest=src
+            extension(dest,n,0)
+        }
+        save(dest,0)
+    } else {
+        run_native(dest)
+    }
+}
+main()

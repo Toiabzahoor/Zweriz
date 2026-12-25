@@ -1,0 +1,745 @@
+# Byte buffers use zeroed array storage. The word preceding the element
+# count records the exact byte capacity, excluding alignment padding.
+fn memory_call() {
+    need(".")
+    if take("static") { static_buffer() return 0 }
+    pointer=matches("storePtr") or matches("loadPtr")
+    alloc=matches("alloc")
+    size=matches("size")
+    write=matches("store8") or matches("store32") or matches("storePtr")
+    word=matches("store32") or matches("load32")
+    if not alloc and not size and not write and not word and not pointer and not matches("load8") { error("Unknown memory operation") }
+    scan()
+    need("(")
+    expression(1)
+    if alloc {
+        need(")")
+        integer_index()
+        op("3d00093d00")
+        branch_to(135,get(44))
+        op("5083c007c1e803506a00")
+        invoke(get(43),2)
+        op("5941894c86fc")
+        set(28,6)
+        return 0
+    }
+    if get(28)!=6 { error("Expected a byte buffer") }
+    set(28,0)
+    if size { need(")") op("418b4486fc") real() return 0 }
+    byte(80)
+    need(",")
+    expression(1)
+    integer_index()
+    op("59418b548efc83ea")
+    byte(1+3*word+7*pointer)
+    branch_to(130,get(44))
+    op("39d0")
+    branch_to(135,get(44))
+    op("498d4c8e044801c1")
+    if pointer {
+        if write {
+            byte(81) need(",") expression(1)
+            if get(28)!=8 { error("Expected pointer") }
+            op("5948890131c0") set(28,0)
+        } else { op("488b01") set(28,8) }
+        need(")")
+        return 0
+    }
+    if write {
+        byte(81)
+        need(",")
+        expression(1)
+        xval()
+        op("f2480f2cc0f2480f2ac8660f2ec1")
+        branch_to(138,get(44))
+        branch_to(133,get(44))
+        op("4889c248c1ea")
+        byte(8+24*word)
+        branch_to(133,get(44))
+        byte(89)
+        if word { op("8901") } else { op("8801") }
+        op("31c0")
+    } else {
+        if word { op("8b01") } else { op("0fb601") }
+        op("f2480f2ac0")
+        rval()
+    }
+    set(28,0)
+    need(")")
+}
+# GPU calls use an aligned local frame. Slots 0..79 are the outgoing
+# Win64 arguments. Slot 80 holds the resolved entry and 88 the system DLL.
+fn gpu_save(slot) { op("48898424") dword(slot) }
+fn gpu_load(slot) { op("488b8424") dword(slot) }
+fn gpu_string(name) {
+    skip=jump()
+    pos=pc()
+    ascii(name)
+    here(skip)
+    op("488d05")
+    dword(pos-pc()-4)
+}
+fn gpu_check(cc,name) {
+    good=branch(cc)
+    byte(80)
+    emit_chars("GPU error in ")
+    emit_chars(name)
+    emit_chars(" ")
+    invoke(get(11),1)
+    iconst(10)
+    windows_call(get(17))
+    windows_call(get(19))
+    here(good)
+}
+# A negative argument loads a saved handle. Below -10000 denotes its address.
+fn gpu_arg(i,v) {
+    if v>=0 { iconst(v) } else {
+        if v<=-10000 { op("488d8424") dword(0-v-10000) }
+        else { gpu_load(0-v) }
+    }
+    gpu_save(i*8)
+}
+fn gpu_api(name,result,a,b,c,d,e,f,g,h,i) {
+    gpu_string(name)
+    op("4889c2488b4c2458")
+    external(20)
+    op("4885c0")
+    gpu_check(133,name)
+    gpu_save(80)
+    gpu_arg(0,a)
+    gpu_arg(1,b)
+    gpu_arg(2,c)
+    gpu_arg(3,d)
+    gpu_arg(4,e)
+    gpu_arg(5,f)
+    gpu_arg(6,g)
+    gpu_arg(7,h)
+    gpu_arg(8,i)
+    op("488b0c24488b5424084c8b4424104c8b4c2418ff542450")
+    if result==-1 {
+        # CL_DEVICE_NOT_FOUND means this platform has no GPU devices.
+        op("83f8ff")
+        none=branch(132)
+        op("85c0")
+        gpu_check(132,name)
+        here(none)
+        return 0
+    }
+    if result {
+        op("4885c0")
+        gpu_check(133,name)
+        gpu_save(result)
+    } else {
+        op("85c0")
+        gpu_check(132,name)
+    }
+}
+# Process-local cache in the final MiB of the script image, beyond
+# both the script arena and ordered dispatch transfer area.
+# Offsets follow the gpu_api frame. Counters occupy 8..64.
+fn cache_load(slot) { op("498b86") dword(7340032+slot) }
+fn cache_save(slot) { op("498986") dword(7340032+slot) }
+fn cache_inc(slot) { op("49ff86") dword(7340032+slot) }
+fn cache_restore(slot) { cache_load(slot) gpu_save(slot) }
+fn cache_record(slot) { gpu_load(slot) cache_save(slot) }
+fn gpu_lock() {
+    byte(80)
+    again=pc()
+    op("f390b8010000004187860000700085c0")
+    branch_to(133,again)
+    byte(88)
+}
+fn gpu_unlock() { op("41c7860000700000000000") }
+fn gpu_frame() { op("554889e54883e4f04881ec00050000") }
+fn gpu_library() {
+    gpu_frame()
+    cache_load(88)
+    op("4885c0")
+    cold=branch(132)
+    gpu_save(88)
+    ready=jump()
+    here(cold)
+    gpu_string("OpenCL.dll")
+    op("4889c131d241b800080000")
+    external(19)
+    op("4885c0")
+    gpu_check(133,"OpenCL.dll")
+    gpu_save(88)
+    cache_record(88)
+    here(ready)
+}
+# The API frame has room for 128 handles at byte 256. Check both the
+# reported count and the local capacity before dereferencing an index.
+fn gpu_pick_handle(slot,label) {
+    gpu_load(slot)
+    op("3d80000000")
+    gpu_check(130,label)
+    op("3b8424f0000000")
+    gpu_check(130,label)
+    op("488b84c400010000")
+}
+fn gpu_platform() {
+    gpu_api("clGetPlatformIDs",0,128,-10256,-10240,0,0,0,0,0,0)
+    gpu_pick_handle(224,"platform index")
+    gpu_save(96)
+}
+fn gpu_open() {
+    gpu_library()
+    cache_load(104)
+    op("4885c0")
+    ready=branch(133)
+    cache_load(72)
+    gpu_save(224)
+    gpu_platform()
+    gpu_api("clGetDeviceIDs",0,-96,4,128,-10256,-10240,0,0,0,0)
+    cache_load(80)
+    gpu_save(224)
+    gpu_pick_handle(224,"device index")
+    cache_save(104)
+    here(ready)
+    gpu_save(104)
+}
+fn gpu_close() { byte(201) }
+fn gpu_context() {
+    cache_load(136)
+    op("4885c0")
+    cold=branch(132)
+    gpu_save(136)
+    cache_restore(144)
+    ready=jump()
+    here(cold)
+    gpu_api("clCreateContext",136,0,1,-10104,0,0,0,0,0,0)
+    gpu_api("clCreateCommandQueue",144,-136,-104,0,0,0,0,0,0,0)
+    cache_record(136)
+    cache_record(144)
+    cache_inc(8)
+    here(ready)
+}
+# A kernel retains its program. Identical SPIR-V modules share a slot.
+fn kernel_slot(start,size) {
+    i=0
+    while i<get(720) {
+        p=1590000+2*i
+        if size==get(p+1) {
+            j=0
+            while j<size and get(300000+start+j)==get(300000+get(p)+j) { j=j+1 }
+            if j==size { return 256+8*i }
+        }
+        i=i+1
+    }
+    if i>=4096 { error("Too many GPU kernels") }
+    set(1590000+2*i,start)
+    set(1590001+2*i,size)
+    set(720,i+1)
+    return 256+8*i
+}
+fn gpu_buffer() {
+    cache_load(128)
+    op("483b842480000000")
+    fits=branch(131)
+    op("4885c0")
+    first=branch(132)
+    cache_restore(184)
+    gpu_api("clReleaseMemObject",0,-184,0,0,0,0,0,0,0,0)
+    here(first)
+    # Round up to 64 KiB so small changes in shape do not reallocate.
+    gpu_load(128)
+    op("05ffff0000250000ffff")
+    gpu_save(216)
+    cache_save(128)
+    gpu_api("clCreateBuffer",184,-136,1,-216,0,0,0,0,0,0)
+    cache_record(184)
+    cache_inc(24)
+    here(fits)
+    cache_restore(184)
+}
+fn gpu_cleanup() {
+    if not get(720) and not get(721) { return 0 }
+    gpu_lock()
+    gpu_frame()
+    cache_load(88)
+    op("4885c0")
+    unused=branch(132)
+    gpu_save(88)
+    cache_load(136)
+    op("4885c0")
+    name_only=branch(132)
+    gpu_save(136)
+    cache_restore(144)
+    cache_restore(184)
+    gpu_api("clFinish",0,-144,0,0,0,0,0,0,0,0)
+    gpu_api("clReleaseMemObject",0,-184,0,0,0,0,0,0,0,0)
+    if get(720) {
+        iconst(0)
+        head=pc()
+        gpu_save(208)
+        op("498b84c6") dword(7340288)
+        op("4885c0")
+        missing=branch(132)
+        gpu_save(176)
+        gpu_api("clReleaseKernel",0,-176,0,0,0,0,0,0,0,0)
+        here(missing)
+        gpu_load(208)
+        op("ffc03d") dword(get(720))
+        branch_to(130,head)
+    }
+    gpu_api("clReleaseCommandQueue",0,-144,0,0,0,0,0,0,0,0)
+    gpu_api("clReleaseContext",0,-136,0,0,0,0,0,0,0,0)
+    here(name_only)
+    op("488b4c2458")
+    external(21)
+    here(unused)
+    gpu_close()
+    gpu_unlock()
+}
+fn gpu_stride() { return (get(66)+1)/2*2 }
+# Emit SPIR-V 1.0 using the Physical64 OpenCL memory model.
+fn spv(code,n) { dword(code+65536*n) }
+fn gpu_kernel(code) {
+    dword(119734787) dword(65536) dword(0) dword(get(700)) dword(0)
+    spv(17,2) dword(4)
+    spv(17,2) dword(6)
+    spv(17,2) dword(11)
+    spv(14,3) dword(2) dword(2)
+    spv(15,5) dword(6) dword(11) dword(30586) dword(8)
+    spv(71,4) dword(8) dword(11) dword(28)
+    spv(19,2) dword(1)
+    spv(21,4) dword(2) dword(64) dword(0)
+    spv(23,4) dword(3) dword(2) dword(3)
+    spv(22,3) dword(4) dword(32)
+    spv(32,4) dword(5) dword(1) dword(3)
+    spv(32,4) dword(6) dword(5) dword(4)
+    spv(33,4) dword(7) dword(1) dword(6)
+    spv(59,4) dword(5) dword(8) dword(1)
+    spv(43,5) dword(2) dword(9) dword(1) dword(0)
+    spv(43,5) dword(2) dword(10) dword(gpu_stride()) dword(0)
+    device_types()
+    spv(54,5) dword(1) dword(11) dword(0) dword(7)
+    spv(55,3) dword(6) dword(12)
+    spv(248,2) dword(13)
+    device_vars()
+    spv(61,4) dword(3) dword(14) dword(8)
+    spv(81,5) dword(2) dword(15) dword(14) dword(0)
+    spv(132,5) dword(2) dword(16) dword(15) dword(10)
+    offset=16
+    i=0
+    while i<get(66) {
+        id=20+i*3
+        if i {
+            spv(128,5) dword(2) dword(id-2) dword(offset) dword(9)
+            offset=id-2
+        }
+        spv(70,5) dword(6) dword(id-1) dword(12) dword(offset)
+        spv(61,4) dword(4) dword(id) dword(id-1)
+        i=i+1
+    }
+    i=1500000
+    while i<get(701) { dword(get(i)) i=i+1 }
+    if not get(702) {
+        lane=0
+        if get(751) { lane=get(753) }
+        spv(62,3) dword(19+3*lane) dword(code)
+    }
+    spv(253,1)
+    spv(56,1)
+}
+fn gpu_array(id) {
+    load_local(id)
+    op("4885c0")
+    branch_to(132,get(44))
+    op("483dffff0f00")
+    branch_to(131,get(44))
+}
+fn emit_host_gap(step) {
+    seek(get(1340400+step))
+    end=get(1340500+step)
+    while get(1)<end {
+        assignment64(0)
+        take(";")
+    }
+    if get(1)!=end { error("Invalid host expression between GPU maps") }
+}
+# Keep the lock from staging through expansion. Stack slots preserve the
+# common length and column count across OpenCL calls and allocations.
+fn resident_maps() {
+    resume=get(1)
+    set(66,get(752))
+    stride=gpu_stride()*4
+    gpu_array(get(68)-1)
+    op("418b0c86418b5486fc")
+    i=0
+    while i<get(66) {
+        id=get(1340100+i)
+        set(1340000+i,id)
+        if get(1340120+i)==2 {
+            gpu_array(id)
+            op("413b0c86")
+            branch_to(133,get(44))
+            op("413b5486fc")
+            branch_to(133,get(44))
+        }
+        i=i+1
+    }
+    op("5251")
+    gpu_lock()
+    op("85c9")
+    empty=branch(132)
+    op("89c8486bc0") byte(stride)
+    op("483d00003000")
+    branch_to(135,get(44))
+    op("4d8d8e000040004531c0")
+    pack=pc()
+    i=0
+    while i<get(66) {
+        mode=get(1340120+i)
+        if mode {
+            load_local(get(1340100+i))
+            if mode==2 { op("498d448604f2420f5a04c0") }
+            else { xval() op("f20f5ac0") }
+        } else { op("660f57c0") }
+        op("f3410f1141") byte(4*i)
+        i=i+1
+    }
+    op("4983c1") byte(stride)
+    op("41ffc0ffc9")
+    branch_to(133,pack)
+    gpu_open()
+    op("498d8600004000")
+    gpu_save(112)
+    op("488b4508")
+    gpu_save(120)
+    op("486bc0") byte(stride)
+    gpu_save(128)
+    gpu_dispatch(map_expression(0),-1)
+    if get(755) {
+        complete=jump()
+        here(empty)
+        # Empty maps skip OpenCL but still execute every CPU statement.
+        step=1
+        while step<get(751) {
+            if get(1340400+step) { emit_host_gap(step) }
+            step=step+1
+        }
+        here(complete)
+    } else { here(empty) }
+    i=0
+    while i<get(752) {
+        if get(1340140+i) {
+            op("ff34246a00")
+            invoke(get(43),2)
+            store_local(get(1340100+i))
+            op("8b0c248b54240841895486fc85c9")
+            skip=branch(132)
+            op("4d8d5486044d8d8e") dword(4194304+4*i)
+            expand_lane(stride)
+            here(skip)
+        }
+        i=i+1
+    }
+    op("4883c410")
+    gpu_unlock()
+    seek(resume)
+}
+fn gpu_compute(code,output) {
+    # Pack interleaved f32 inputs in the backing storage of the new
+    # result. A minimum two-float stride permits in-place f64 expansion.
+    stride=gpu_stride()*4
+    shape=get(68)-1
+    gpu_array(shape)
+    kind=get(28)
+    op("418b0c86418b5486fc")
+    i=0
+    while i<get(66) {
+        if get(1340020+i) {
+            gpu_array(get(1340000+i))
+            op("413b0c86")
+            branch_to(133,get(44))
+            op("413b5486fc")
+            branch_to(133,get(44))
+        }
+        i=i+1
+    }
+    op("52516bc1")
+    byte(stride/8)
+    branch_to(128,get(44))
+    op("506a00")
+    invoke(get(43),2)
+    op("595a41890c8641895486fc85c9")
+    empty=branch(132)
+    if get(730)==1 {
+        # The kernel slot is patched after emitting its SPIR-V.
+        op("4983be")
+        slot_patch=hole()
+        byte(0)
+        warm=branch(133)
+        op("81f9")
+        dword(8192)
+        cpu=branch(130)
+        here(warm)
+        op("81f9")
+        dword(256)
+        device=branch(131)
+        here(cpu)
+        cpu_map()
+        done=jump()
+        here(device)
+    }
+    op("504d8d4c86044531c0")
+    pack=pc()
+    resume=get(1)
+    i=0
+    while i<get(66) {
+        key=get(1340000+i)
+        if key<0 { seek(0-key) decimal() } else { load_local(key) }
+        if get(1340020+i) { op("498d448604f2420f5a04c0") }
+        else { xval() op("f20f5ac0") }
+        op("f3410f1141")
+        byte(4*i)
+        i=i+1
+    }
+    seek(resume)
+    op("4983c1")
+    byte(stride)
+    op("41ffc0ffc9")
+    branch_to(133,pack)
+    gpu_lock()
+    gpu_open()
+    op("488b4508418b0c86498d448604")
+    gpu_save(112)
+    op("4889c8")
+    gpu_save(120)
+    op("486bc0")
+    byte(stride)
+    gpu_save(128)
+    if output>=0 {
+        id=variable(output)
+        set(201000+id,kind)
+        if kind!=5 { set(201000+id,3) }
+        if stride!=8 { output=-1 }
+    }
+    gpu_dispatch(code,output)
+    gpu_unlock()
+    if get(730)==2 {
+        byte(88)
+        set(732,stride)
+    } else { gpu_unpack(stride) }
+    if get(730)==1 {
+        patch(slot_patch,7340032+get(736))
+        here(done)
+    }
+    here(empty)
+    set(28,3)
+    if kind==5 { set(28,5) }
+}
+# Map the same numeric expression over host doubles. R12 holds the
+# element index and is preserved around the entire CPU path.
+fn cpu_map() {
+    cache_inc(40)
+    op("4154504531e4")
+    head=pc()
+    resume=get(1)
+    seek(get(735))
+    set(737,1)
+    expression(1)
+    set(737,0)
+    if get(1)!=get(738) { error("Cannot lower automatic map on CPU") }
+    seek(resume)
+    op("488b0c24498d548e044a8904e241ffc4453b248e")
+    branch_to(130,head)
+    op("58415c")
+}
+fn gpu_unpack(stride) {
+    op("58418b0c864d8d5486044d89d1")
+    expand_lane(stride)
+}
+fn expand_lane(stride) {
+    unpack=pc()
+    op("f3410f5a014983c1")
+    byte(stride)
+    op("f2410f11024983c208ffc9")
+    branch_to(133,unpack)
+}
+fn await_gpu() {
+    if not get(731) { return 0 }
+    if get(733)!=get(734) { error("Wait for GPU work in the submitting scope") }
+    id=get(731)-1
+    set(731,0)
+    load_local(id)
+    op("41833c8600")
+    empty=branch(132)
+    byte(80)
+    gpu_lock()
+    gpu_frame()
+    cache_restore(88)
+    cache_restore(144)
+    gpu_api("clFinish",0,-144,0,0,0,0,0,0,0,0)
+    gpu_close()
+    gpu_unlock()
+    gpu_unpack(get(732))
+    here(empty)
+    set(28,0)
+}
+fn gpu_call() {
+    need(".")
+    if take("select") {
+        set(721,1)
+        need("(")
+        expression(1) integer_index() byte(80)
+        need(",")
+        expression(1) integer_index()
+        need(")")
+        gpu_lock()
+        byte(80)
+        cache_load(104)
+        op("4885c0")
+        gpu_check(132,"select before first GPU use")
+        byte(88) cache_save(80)
+        byte(88) cache_save(72)
+        gpu_open()
+        gpu_close()
+        gpu_unlock()
+        fconst(0)
+        set(28,0)
+        return 0
+    }
+    if matches("platforms") or matches("devices") {
+        set(721,1)
+        devices=matches("devices")
+        scan()
+        need("(")
+        if devices { expression(1) integer_index() byte(80) }
+        need(")")
+        gpu_lock()
+        gpu_library()
+        if devices {
+            op("488b4508")
+            gpu_save(224)
+            gpu_platform()
+            iconst(0) gpu_save(240)
+            gpu_api("clGetDeviceIDs",-1,-96,4,0,0,-10240,0,0,0,0)
+        } else {
+            gpu_api("clGetPlatformIDs",0,0,0,-10240,0,0,0,0,0,0)
+        }
+        op("8b8424f0000000")
+        gpu_close()
+        if devices { byte(89) }
+        gpu_unlock()
+        real()
+        set(28,0)
+        return 0
+    }
+    stat=0
+    if take("contexts") { stat=8 }
+    if take("builds") { stat=16 }
+    if take("allocations") { stat=24 }
+    if take("dispatches") { stat=32 }
+    if take("cpu_maps") { stat=40 }
+    if take("uploads") { stat=48 }
+    if take("downloads") { stat=56 }
+    if take("work_items") { stat=64 }
+    if stat {
+        need("(") need(")")
+        cache_load(stat)
+        real()
+        return 0
+    }
+    if take("name") {
+        set(721,1)
+        gpu_lock()
+        need("(")
+        need(")")
+        iconst(1025)
+        byte(80)
+        invoke(get(12),1)
+        byte(80)
+        gpu_open()
+        gpu_api("clGetDeviceInfo",0,-104,4139,1024,-10256,0,0,0,0,0)
+        op("488b450831c9")
+        loop=pc()
+        op("0fb6940c0001000085d2")
+        done=branch(132)
+        op("ffc1448d040843891486")
+        op("81f9ff030000")
+        branch_to(130,loop)
+        here(done)
+        op("41890c86")
+        gpu_close()
+        gpu_unlock()
+        op("580500001000")
+        set(28,1)
+        return 0
+    }
+    error("Use GPU blocks for arithmetic")
+}
+
+fn prepare_kernel(code) {
+    skip=jump()
+    while pc()%4 { byte(0) }
+    start=pc()
+    gpu_kernel(code)
+    size=pc()-start
+    slot=kernel_slot(start,size)
+    set(736,slot)
+    here(skip)
+    cache_load(slot)
+    op("4885c0")
+    hit=branch(133)
+    op("488d05")
+    dword(start-pc()-4)
+    gpu_save(152)
+    gpu_api("clCreateProgramWithIL",160,-136,-152,size,0,0,0,0,0,0)
+    gpu_api("clBuildProgram",0,-160,1,-10104,0,0,0,0,0,0)
+    gpu_string("zw")
+    gpu_save(168)
+    gpu_api("clCreateKernel",176,-160,-168,0,0,0,0,0,0,0)
+    gpu_api("clReleaseProgram",0,-160,0,0,0,0,0,0,0,0)
+    gpu_load(176)
+    cache_save(slot)
+    cache_inc(16)
+    here(hit)
+    gpu_save(176)
+}
+fn enqueue_kernel() {
+    gpu_api("clSetKernelArg",0,-176,0,8,-10184,0,0,0,0,0)
+    gpu_api("clEnqueueNDRangeKernel",0,-144,-176,1,0,-10120,0,0,0,0)
+    cache_inc(32)
+    gpu_load(120)
+    op("490186") dword(7340096)
+}
+fn gpu_dispatch(code,output) {
+    gpu_context()
+    prepare_kernel(code)
+    gpu_buffer()
+    gpu_api("clEnqueueWriteBuffer",0,-144,-184,0,0,-128,-112,0,0,0)
+    cache_inc(48)
+    enqueue_kernel()
+    step=1
+    while step<get(751) {
+        if get(1340400+step) {
+            gpu_api("clFlush",0,-144,0,0,0,0,0,0,0,0)
+            # Temporarily use the caller's frame pointer for host locals.
+            op("55488b6d00")
+            emit_host_gap(step)
+            byte(93)
+        }
+        prepare_kernel(map_expression(step))
+        enqueue_kernel()
+        step=step+1
+    }
+    # The in-order queue and lock span the entire chain, including readback.
+    while output>=0 {
+        resume=get(1)
+        next=next_resident(output)
+        if not next { seek(resume) break }
+        prepare_kernel(next)
+        enqueue_kernel()
+    }
+    if get(730)==2 {
+        gpu_api("clEnqueueReadBuffer",0,-144,-184,0,0,-128,-112,0,0,0)
+        gpu_api("clFlush",0,-144,0,0,0,0,0,0,0,0)
+    } else {
+        gpu_api("clEnqueueReadBuffer",0,-144,-184,1,0,-128,-112,0,0,0)
+    }
+    cache_inc(56)
+    gpu_close()
+}

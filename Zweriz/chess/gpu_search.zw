@@ -1,0 +1,55 @@
+import chess
+
+# The legal move generator and board transitions are shared with CPU search.
+# A row describes one candidate, with one GPU work item per square.
+fn square_score(piece,center) {
+    if piece==0 { return 0 }
+    sign=1
+    p=piece
+    if p<0 { sign=-1 p=-p }
+    weight=100
+    if p==2 { weight=320 }
+    if p==3 { weight=330 }
+    if p==4 { weight=500 }
+    if p==5 { weight=900 }
+    if p==6 { weight=20000 }
+    return sign*(weight+center)
+}
+
+fn gpu_scores(state,moves) {
+    count=len(moves)/4
+    if count==0 { return zeros(0) }
+    pieces=zeros(count,64)
+    centers=zeros(count,64)
+    side=1
+    if state.turn==1 { side=-1 }
+    for i=0 to count {
+        scratch {
+            j=i*4
+            child=make_move(copy_board(state),moves[j],moves[j+1],moves[j+2],moves[j+3])
+            for k=0 to 64 {
+                pieces[i,k]=child.grid[k]
+                centers[i,k]=7-abs((k-k%8)/8-3.5)-abs(k%8-3.5)
+            }
+        }
+    }
+    GPU {
+        values=square_score(pieces,centers)*side
+        scores=row_sum(values)
+    }
+    return scores
+}
+
+fn gpu_pick(moves,scores: array) {
+    if len(scores)==0 { return zeros(0) }
+    GPU { best=max(scores) }
+    # Keep the first legal move on ties, matching search.zw.
+    for i=0 to len(scores) {
+        if scores[i]==best { return moves[4*i:4*i+4] }
+    }
+    return zeros(0)
+}
+
+fn gpu_search(state,moves) {
+    return gpu_pick(moves,gpu_scores(state,moves))
+}

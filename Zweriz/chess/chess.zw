@@ -38,6 +38,11 @@ fn new_board() {
 fn piece_at(board, r, c) { return board.grid[r * 8.0 + c] }
 
 fn is_in_check(board, color) {
+    scratch { checked = attacked(board, color) }
+    return checked
+}
+
+fn attacked(board, color) {
     g = board.grid
     g2 = zeros(8,8)
     for r = 0 to 8 { for c = 0 to 8 { g2[r,c] = g[r*8.0 + c] } }
@@ -73,6 +78,8 @@ fn is_in_check(board, color) {
     if sum(math.shift2d(K, -1.0, 2.0) * opp_N) > 0.0 { return 1.0 }
     if sum(math.shift2d(K, 1.0, -2.0) * opp_N) > 0.0 { return 1.0 }
     if sum(math.shift2d(K, 1.0, 2.0) * opp_N) > 0.0 { return 1.0 }
+    if sum(math.shift2d(K, 2.0, -1.0) * opp_N) > 0.0 { return 1.0 }
+    if sum(math.shift2d(K, 2.0, 1.0) * opp_N) > 0.0 { return 1.0 }
     if sum(math.shift2d(K, -1.0, -1.0) * opp_K) > 0.0 { return 1.0 }
     if sum(math.shift2d(K, -1.0, 0.0) * opp_K) > 0.0 { return 1.0 }
     if sum(math.shift2d(K, -1.0, 1.0) * opp_K) > 0.0 { return 1.0 }

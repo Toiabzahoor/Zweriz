@@ -1,0 +1,17 @@
+function double(points) do
+    return points * 2
+end
+
+let score be 0
+for each prize in [2, 3, 5] do
+    set score to score + double(prize)
+end
+
+if score is at least 20 then
+    say f"You won with {score} points!"
+    repeat 3 times
+        say "Hooray!"
+    end
+else
+    say "Try again."
+end

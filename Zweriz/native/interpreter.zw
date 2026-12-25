@@ -1,0 +1,293 @@
+# Zweriz interpreter. AST nodes contain a tag and ordered operands.
+fn arguments(end) {
+    args = list()
+    while not take(end) {
+        push(args, expression(1))
+        if not take(",") { need(end) break }
+    }
+    return args
+}
+
+fn atom() {
+    if take("(") {
+        result = expression(1)
+        need(")")
+        return result
+    }
+    if take("[") { return node("array", arguments("]")) }
+    if take("{") {
+        pairs = list()
+        while not take("}") {
+            key = expression(1)
+            need(":")
+            value = expression(1)
+            push(pairs, node("pair", key, value))
+            if not take(",") { need("}") break }
+        }
+        return node("dict", pairs)
+    }
+    if check("-") or check("not") or check("~") or check("+") {
+        op = token()
+        return node("unary", op, expression(8))
+    }
+    if take("true") { return node("literal", boolean(1)) }
+    if take("false") { return node("literal", boolean(0)) }
+    if literal() { return node("literal", token()) }
+    return node("name", identifier())
+}
+
+fn expression(minimum) {
+    lhs = atom()
+    while true {
+        if take("(") {
+            lhs = node("call", lhs, arguments(")"))
+        } else {
+            if take(".") {
+                lhs = node("index", lhs, node("literal", identifier()))
+            } else {
+                if take("[") {
+                    key = node("literal", 0)
+                    if not check(":") { key = expression(1) }
+                    if take(":") {
+                        end = node("literal", 2147483647)
+                        if not check("]") { end = expression(1) }
+                        lhs = node("slice", lhs, key, end)
+                    } else {
+                        lhs = node("index", lhs, key)
+                        while take(",") { lhs = node("index", lhs, expression(1)) }
+                    }
+                    need("]")
+                } else {
+                    rank = precedence()
+                    if rank < minimum { break }
+                    op = token()
+                    if op != "**" { rank = rank + 1 }
+                    lhs = node("binary", op, lhs, expression(rank))
+                }
+            }
+        }
+    }
+    return lhs
+}
+
+fn block(top) {
+    result = list()
+    if not top { need("{") }
+    while not done() and (top or not check("}")) {
+        if not take(";") {
+            line = sourceline()
+            push(result, located(statement(), line))
+        }
+    }
+    if not top { need("}") }
+    return result
+}
+
+fn statement() {
+    if take("fn") {
+        name = identifier()
+        params = list()
+        types = list()
+        need("(")
+        while not take(")") {
+            push(params, identifier())
+            if take(":") { push(types, identifier()) } else { push(types, "f64") }
+            if not take(",") { need(")") break }
+        }
+        result = "f64"
+        if take("->") { result = identifier() }
+        return node("fn", name, params, block(0), types, result)
+    }
+    if take("class") {
+        name = identifier()
+        return node("class", name, block(0))
+    }
+    if take("if") {
+        cond = expression(1)
+        yes = block(0)
+        no = list()
+        if take("else") {
+            if check("if") { push(no, statement()) } else { no = block(0) }
+        }
+        return node("if", cond, yes, no)
+    }
+    if take("while") {
+        cond = expression(1)
+        return node("while", cond, block(0))
+    }
+    if take("for") {
+        name = identifier()
+        if take("in") {
+            items = expression(1)
+            return node("each", name, items, block(0))
+        }
+        need("=")
+        start = expression(1)
+        need("to")
+        end = expression(1)
+        return node("for", name, start, end, block(0))
+    }
+    if take("try") {
+        body = block(0)
+        need("catch")
+        need("(")
+        name = identifier()
+        need(")")
+        return node("try", body, name, block(0))
+    }
+    if take("import") { return node("import", identifier()) }
+    if take("GPU") { return node("cpu", block(0)) }
+    if check("throw") or check("return") {
+        kind = token()
+        return node(kind, expression(1))
+    }
+    if check("break") or check("continue") { return node(token()) }
+    lhs = expression(1)
+    if take(":") {
+        annotation = identifier()
+        need("=")
+        return node("store", lhs, "=", expression(1), annotation)
+    }
+    if assignment() {
+        op = token()
+        return node("store", lhs, op, expression(1))
+    }
+    return node("eval", lhs)
+}
+
+fn values(items, env) {
+    result = list()
+    i = 0
+    while i < size(items) {
+        push(result, eval(item(items, i), env))
+        i = i + 1
+    }
+    return result
+}
+
+fn eval(tree, env) {
+    kind = tag(tree)
+    a = item(tree, 0)
+    if kind == "literal" { return a }
+    if kind == "name" { return lookup(env, a) }
+    if kind == "array" { return values(a, env) }
+    if kind == "dict" {
+        result = scope(0)
+        i = 0
+        while i < size(a) {
+            pair = item(a, i)
+            key = eval(item(pair, 0), env)
+            store(result, key, eval(item(pair, 1), env))
+            i = i + 1
+        }
+        return result
+    }
+    b = item(tree, 1)
+    if kind == "unary" { return unary(a, eval(b, env)) }
+    if kind == "binary" {
+        left = eval(b, env)
+        if (a == "and" or a == "&&") and not left { return boolean(0) }
+        if (a == "or" or a == "||") and left { return boolean(1) }
+        return binary(a, left, eval(item(tree, 2), env))
+    }
+    target = eval(a, env)
+    if kind == "call" { return invoke(target, values(b, env)) }
+    key = eval(b, env)
+    if kind == "slice" { return slice(target, key, eval(item(tree, 2), env)) }
+    return lookup(target, key)
+}
+
+fn invoke(target, args) {
+    if builtin(target) { return nativecall(target, args) }
+    tree = definition(target)
+    env = scope(capture(target))
+    if tag(tree) == "class" {
+        checkcount(args, 0)
+        obj = scope(env)
+        store(env, "self", obj)
+        execute(item(tree, 1), obj)
+        return obj
+    }
+    params = item(tree, 1)
+    checkcount(args, size(params))
+    i = 0
+    while i < size(args) {
+        store(env, item(params, i), item(args, i))
+        i = i + 1
+    }
+    return bodyresult(item(tree, 2), env)
+}
+
+fn runloop(tree, env) {
+    kind = tag(tree)
+    a = item(tree, 0)
+    body = item(tree, 1)
+    if kind == "each" {
+        seq = eval(body, env)
+        body = item(tree, 2)
+    }
+    if kind == "for" {
+        store(env, a, eval(body, env))
+        end = eval(item(tree, 2), env)
+        body = item(tree, 3)
+    }
+    i = 0
+    while true {
+        if kind == "while" and not eval(a, env) { break }
+        if kind == "each" {
+            if i >= size(seq) { break }
+            store(env, a, item(seq, i))
+            i = i + 1
+        }
+        if kind == "for" and lookup(env, a) >= end { break }
+        if not iteration(body, env) { break }
+        if kind == "for" { store(env, a, lookup(env, a) + 1) }
+    }
+}
+
+fn dispatch(tree, env) {
+    kind = tag(tree)
+    if kind == "break" or kind == "continue" { loopcontrol(kind) }
+    a = item(tree, 0)
+    if kind == "eval" { return eval(a, env) }
+    if kind == "return" { returning(eval(a, env)) }
+    if kind == "throw" { raiseerror(eval(a, env)) }
+    if kind == "import" { return module(a, env) }
+    if kind == "cpu" { return execute(a, env) }
+    if kind == "fn" or kind == "class" {
+        store(env, a, closure(tree, env))
+        return 0
+    }
+    if kind == "for" or kind == "each" or kind == "while" { return runloop(tree, env) }
+    b = item(tree, 1)
+    c = item(tree, 2)
+    if kind == "try" { return attempt(a, b, c, env) }
+    if kind == "if" {
+        if eval(a, env) { return execute(b, env) }
+        return execute(c, env)
+    }
+    if tag(a) == "name" {
+        obj = env
+        key = item(a, 0)
+    } else {
+        if tag(a) != "index" { raiseerror("Invalid assignment") }
+        obj = eval(item(a, 0), env)
+        key = eval(item(a, 1), env)
+    }
+    value = eval(c, env)
+    if b != "=" { value = binary(baseop(b), lookup(obj, key), value) }
+    store(obj, key, value)
+}
+
+fn execute(body, env) {
+    i = 0
+    while i < size(body) {
+        dispatch(item(body, i), env)
+        i = i + 1
+    }
+}
+
+fn interpret(env) {
+    body = block(1)
+    execute(body, env)
+}
